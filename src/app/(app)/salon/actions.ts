@@ -18,6 +18,8 @@ import {
 } from "@/domain/kitchen";
 import { searchVariants as searchVariantsQuery } from "@/domain/catalog";
 import type { Discount } from "@/domain/sales";
+import { cotizacionVigente } from "@/domain/cotizacion";
+import { esMonedaValida, type Moneda } from "@/domain/moneda";
 import type { FloorMarkerType } from "@/db/schema";
 
 /**
@@ -51,6 +53,8 @@ const MENSAJES: Record<string, string> = {
   ITEMS_YA_COBRADOS: "Alguien cobró parte de esto recién. Revisá la cuenta antes de cobrar.",
   UID_REPETIDO: "No se pudo cobrar. Volvé a intentar.",
   PAYMENT_INPUT_INVALID: "Elegí cómo se paga.",
+  SIN_COTIZACION: "La tienda no tiene cotización del dólar: cargala en Precios o cobrá en pesos.",
+  MONEDA_INVALIDA: "Moneda inválida.",
   INVALID_PAYMENT_METHOD: "Medio de pago inválido.",
   INVALID_PAYMENT_AMOUNT: "Monto de pago inválido.",
   VARIANT_NOT_FOUND: "Ese producto no existe.",
@@ -189,6 +193,8 @@ export async function cobrarComanda(input: {
   saleDiscount?: Discount;
   itemIds?: number[];
   uid?: string;
+  /** Moneda de los papeles. La cotización la pone el servidor. */
+  moneda?: Moneda;
 }) {
   const { storeId, id: userId } = await requireStore();
   // La forma se valida acá, igual que en /vender: el argumento lo arma el
@@ -199,7 +205,10 @@ export async function cobrarComanda(input: {
     if (invalidos) return { error: "Pago inválido." };
   }
   if (input.uid !== undefined && !UUID_RE.test(input.uid)) return { error: "Identificador de cobro inválido." };
+  if (input.moneda !== undefined && !esMonedaValida(input.moneda)) return { error: "Moneda inválida." };
   try {
+    // Refresco afuera de la transacción: ver submitSale en /vender.
+    if (input.moneda === "USD") await cotizacionVigente(db, storeId);
     const r = await pagarOrden(db, { ...input, storeId, userId });
     revalidatePath("/salon");
     revalidatePath(`/salon/${input.orderId}`);

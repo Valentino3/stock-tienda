@@ -2,6 +2,7 @@
 import { HojaImprimible } from "@/components/ticket/hoja-imprimible";
 import { money } from "@/lib/format";
 import type { VentaEnCola } from "@/lib/offline/db";
+import { aUsd, esCotizacionDeVentaValida, montosEnUsd } from "@/domain/moneda";
 
 const METODO: Record<VentaEnCola["paymentMethod"], string> = {
   efectivo: "Efectivo",
@@ -42,6 +43,21 @@ export function TicketOffline({ venta, onClose }: { venta: VentaEnCola | null; o
   const subtotal = round2(lineas.reduce((a, l) => a + l.neto, 0));
   const descGeneral = descuentoDe(subtotal, venta.saleDiscount);
 
+  // Venta en dólares: se convierte todo de una vez (ver domain/moneda.ts) para
+  // que las líneas sumen el subtotal al centavo, igual que en el remito.
+  const rate = venta.moneda === "USD" && esCotizacionDeVentaValida(venta.usdRate) ? venta.usdRate : null;
+  const usd = rate != null
+    ? montosEnUsd({
+        lineas: lineas.map((l) => l.neto),
+        bonificaciones: lineas.map((l) => l.desc),
+        descuento: descGeneral,
+        total: venta.total,
+        pagos: [venta.total],
+      }, rate)
+    : null;
+  const plata = (n: number) => money(n, usd ? "USD" : "ARS");
+  const unitario = (n: number) => plata(rate != null ? aUsd(n, rate) : n);
+
   return (
     <HojaImprimible titulo="Comprobante de la venta" onClose={onClose}>
       <p className="text-center font-semibold uppercase">Comprobante no fiscal</p>
@@ -54,17 +70,17 @@ export function TicketOffline({ venta, onClose }: { venta: VentaEnCola | null; o
 
       <table className="w-full">
         <tbody>
-          {lineas.map((l) => (
+          {lineas.map((l, i) => (
             <tr key={l.variantId} className="align-top">
               <td className="py-0.5">
                 {l.productName}{l.variantName ? ` — ${l.variantName}` : ""}
                 <br />
                 <span className="text-[10px]">
-                  {l.quantity} × {money(l.unitPrice)}
-                  {l.desc > 0 && ` − ${money(l.desc)}`}
+                  {l.quantity} × {unitario(l.unitPrice)}
+                  {l.desc > 0 && ` − ${plata(usd ? usd.bonificaciones[i] : l.desc)}`}
                 </span>
               </td>
-              <td className="figure py-0.5 text-right whitespace-nowrap">{money(l.neto)}</td>
+              <td className="figure py-0.5 text-right whitespace-nowrap">{plata(usd ? usd.lineas[i] : l.neto)}</td>
             </tr>
           ))}
         </tbody>
@@ -75,16 +91,21 @@ export function TicketOffline({ venta, onClose }: { venta: VentaEnCola | null; o
       {descGeneral > 0 && (
         <>
           <div className="flex justify-between">
-            <span>Subtotal</span><span className="figure">{money(subtotal)}</span>
+            <span>Subtotal</span><span className="figure">{plata(usd ? round2(usd.total + usd.descuento) : subtotal)}</span>
           </div>
           <div className="flex justify-between">
-            <span>Descuento</span><span className="figure">− {money(descGeneral)}</span>
+            <span>Descuento</span><span className="figure">− {plata(usd ? usd.descuento : descGeneral)}</span>
           </div>
         </>
       )}
       <div className="flex justify-between text-sm font-semibold">
-        <span>Total</span><span className="figure">{money(venta.total)}</span>
+        <span>Total</span><span className="figure">{plata(usd ? usd.total : venta.total)}</span>
       </div>
+      {rate != null && (
+        <p className="figure text-[10px]">
+          Cotización {money(rate)} · equivale a {money(venta.total)}
+        </p>
+      )}
       <p className="mt-1">{METODO[venta.paymentMethod]}</p>
 
       <p className="mt-3 text-center text-[9px] leading-tight">

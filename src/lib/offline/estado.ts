@@ -146,6 +146,7 @@ export async function descargarSnapshot(): Promise<{ ok: true; variantes: number
     const data = await res.json() as {
       generadoEn: string; storeId: number; cashSessionId: number | null;
       variantes: VarianteCatalogo[]; clientes: ClienteLocal[]; truncado: boolean;
+      usdRate?: number | null;
     };
 
     await guardarSnapshot({
@@ -154,6 +155,7 @@ export async function descargarSnapshot(): Promise<{ ok: true; variantes: number
         generadoEn: data.generadoEn,
         cashSessionId: data.cashSessionId,
         truncado: data.truncado,
+        usdRate: data.usdRate ?? null,
       },
       variantes: data.variantes,
       clientes: data.clientes,
@@ -422,5 +424,7 @@ function aPayload(v: VentaEnCola, productosLocales: ProductoNuevoLocal[]) {
     saleDiscount: v.saleDiscount,
     clientId: v.clientId ?? null,
     clientUid: v.clientUid ?? null,
+    moneda: v.moneda,
+    usdRate: v.usdRate ?? null,
   };
 }

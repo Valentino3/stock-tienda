@@ -29,6 +29,11 @@ export type MetaSnapshot = {
   generadoEn: string;
   cashSessionId: number | null;
   truncado: boolean;
+  /**
+   * Cotización efectiva del dólar al bajar la foto. Opcional: una foto bajada
+   * por un build anterior no la trae, y ahí no se ofrece cobrar en dólares.
+   */
+  usdRate?: number | null;
 };
 
 export type ClienteLocal = { id: number; name: string };
@@ -96,6 +101,14 @@ export type VentaEnCola = {
   clientId?: number | null;
   clientUid?: string | null;
   total: number;
+  /**
+   * Moneda de los papeles y la cotización con la que se le cobró al cliente
+   * (la de la foto). Opcionales: la cola no se vacía en un upgrade, y las
+   * ventas de un build anterior llegan sin esto; el servidor las toma en
+   * pesos, que es lo único que ese build sabía hacer.
+   */
+  moneda?: "ARS" | "USD";
+  usdRate?: number | null;
   intentos: number;
   ultimoError?: string | null;
 };

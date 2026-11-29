@@ -16,7 +16,8 @@ const linea = (productName: string, quantity: number, variantName: string | null
 const remito = (total: number, voided = false): Remito => ({
   saleId: 1, numero: null, clientDoc: null, createdAt: new Date(), sellerName: "ana",
   paymentMethod: "efectivo", pagos: [{ method: "efectivo", amount: total }], clientName: null,
-  voided, voidedReason: null, discountAmount: 0, total, posteriorAlCierre: false, lineas: [],
+  voided, voidedReason: null, discountAmount: 0, total, moneda: "ARS", usdRate: null,
+  posteriorAlCierre: false, lineas: [],
 });
 
 describe("resumirLineas", () => {

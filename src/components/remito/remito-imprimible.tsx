@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 import { money, number } from "@/lib/format";
 import type { EmisorRemito, Remito } from "@/domain/cash-close";
+import { montosEnUsd, type MontosDeVenta } from "@/domain/moneda";
 
 /**
  * Remito, con el formato que ya usa el comercio.
@@ -50,7 +51,27 @@ function codigo(sku: string | null, variantId: number) {
 
 const Regla = () => <div className="my-1 border-t border-dashed border-black/60" />;
 
+/**
+ * Los importes del papel en su moneda. En pesos, los de la venta tal cual; en
+ * dólares, convertidos de una vez con `montosEnUsd`, que garantiza que las
+ * líneas sumen el subtotal y los medios el total. Convertir cada `money()` por
+ * separado dejaría un centavo suelto que alguien reporta como bug.
+ */
+function montosDelPapel(r: Remito): MontosDeVenta & { moneda: "ARS" | "USD" } {
+  const enPesos: MontosDeVenta = {
+    lineas: r.lineas.map((l) => l.neto),
+    bonificaciones: r.lineas.map((l) => l.discountAmount),
+    descuento: r.discountAmount,
+    total: r.total,
+    pagos: r.pagos.map((p) => p.amount),
+  };
+  if (r.moneda === "USD" && r.usdRate) return { ...montosEnUsd(enPesos, r.usdRate), moneda: "USD" };
+  return { ...enPesos, moneda: "ARS" };
+}
+
 export function RemitoImprimible({ remito, emisor }: { remito: Remito; emisor: EmisorRemito }) {
+  const m = montosDelPapel(remito);
+  const plata = (n: number) => money(n, m.moneda);
   return (
     // `break-inside-avoid` a nivel remito y nunca a nivel línea: sobre cientos
     // de nodos, pedirle al navegador que evalúe el corte en cada renglón es
@@ -90,7 +111,7 @@ export function RemitoImprimible({ remito, emisor }: { remito: Remito; emisor: E
           {remito.pagos.length <= 1
             ? METODO[remito.paymentMethod] ?? remito.paymentMethod
             : remito.pagos
-                .map((p) => `${METODO[p.method] ?? p.method} ${money(p.amount)}`)
+                .map((p, i) => `${METODO[p.method] ?? p.method} ${plata(m.pagos[i])}`)
                 .join(" + ")}
         </p>
       </div>
@@ -122,12 +143,12 @@ export function RemitoImprimible({ remito, emisor }: { remito: Remito; emisor: E
                   <span className="block text-[10px]">
                     {LISTA[l.priceList]}
                     {LISTA[l.priceList] && l.discountAmount > 0 && " · "}
-                    {l.discountAmount > 0 && `bonificación ${money(l.discountAmount)}`}
+                    {l.discountAmount > 0 && `bonificación ${plata(m.bonificaciones[i])}`}
                   </span>
                 )}
               </td>
               <td className="figure py-0.5 text-right">{number(l.quantity)}</td>
-              <td className="figure py-0.5 text-right">{money(l.neto)}</td>
+              <td className="figure py-0.5 text-right">{plata(m.lineas[i])}</td>
             </tr>
           ))}
         </tbody>
@@ -146,10 +167,17 @@ export function RemitoImprimible({ remito, emisor }: { remito: Remito; emisor: E
       </div>
 
       {remito.discountAmount > 0 && (
-        <p className="figure text-right">Descuento general: −{money(remito.discountAmount)}</p>
+        <p className="figure text-right">Descuento general: −{plata(m.descuento)}</p>
       )}
       <Regla />
-      <p className="figure text-right text-xl">TOTAL: {money(remito.total)}</p>
+      <p className="figure text-right text-xl">TOTAL: {plata(m.total)}</p>
+      {/* La cotización va en el papel: sin ella, un total en dólares no se
+          puede reconciliar contra lo que la caja registró en pesos. */}
+      {m.moneda === "USD" && remito.usdRate != null && (
+        <p className="figure text-right">
+          Cotización del dólar: {money(remito.usdRate)} · equivale a {money(remito.total)}
+        </p>
+      )}
       <Regla />
 
       <p className="mt-1 text-center text-[9px]">

@@ -9,6 +9,7 @@ import { requireStore } from "@/lib/session";
 import { PageHeader } from "@/components/ui/page-header";
 import { Notice } from "@/components/ui/notice";
 import { SaleForm } from "./sale-form";
+import { cotizacionVigente } from "@/domain/cotizacion";
 
 export default async function VenderPage() {
   const { storeId, role, id: usuarioId } = await requireStore();
@@ -47,6 +48,10 @@ export default async function VenderPage() {
   // conexión, que es el único momento en que se puede hacer algo al respecto.
   const pricing = await getPricingConfig(db, storeId);
 
+  // Para mostrar el total en dólares mientras se arma el carrito. El cobro
+  // vuelve a leerla en el servidor: esta es solo la que ve el cajero.
+  const cotizacion = await cotizacionVigente(db, storeId);
+
   // Vendedores a los que se le puede acreditar una venta: los usuarios ACTIVOS
   // de esta tienda. Se filtran los desactivados acá y no en la consulta porque
   // `banned` es nullable y un `eq(false)` dejaría afuera a los que nunca se
@@ -73,6 +78,7 @@ export default async function VenderPage() {
         vendedores={vendedores}
         usuarioId={usuarioId}
         preciosActualizadosEn={pricing?.pricesUpdatedAt?.toISOString() ?? null}
+        usdRate={cotizacion.efectiva}
       />
     </div>
   );
