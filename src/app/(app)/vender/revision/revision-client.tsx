@@ -13,7 +13,7 @@ import {
 } from "@/lib/offline/estado";
 
 const METODO: Record<string, string> = {
-  efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta", cuenta: "Cuenta",
+  efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta", cuenta: "Cuenta", efectivo_usd: "Efectivo US$",
 };
 
 /**

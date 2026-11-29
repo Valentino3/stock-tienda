@@ -18,14 +18,20 @@ const METHOD_LABEL: Record<string, string> = {
   transferencia: "Transferencia",
   tarjeta: "Tarjeta",
   cuenta: "Cuenta",
+  efectivo_usd: "Efectivo US$",
 };
 
 const MOVEMENT_LABEL: Record<string, string> = { gasto: "Gasto", egreso: "Egreso" };
 
-type SessionInfo = { id: number; openedAt: Date; openingCash: number };
-type MethodTotal = { method: string; count: number; total: number };
+type SessionInfo = { id: number; openedAt: Date; openingCash: number; openingUsd?: number };
+/** `usd`: billetes de dólar del medio `efectivo_usd`; 0 en los demás. */
+type MethodTotal = { method: string; count: number; total: number; usd?: number };
 type MovementInfo = { id: number; kind: "gasto" | "egreso"; amount: number; description: string; createdAt: Date };
-type ClosedResult = { sessionId: number; expectedCash: number; countedCash: number; difference: number };
+type ClosedResult = {
+  sessionId: number; expectedCash: number; countedCash: number; difference: number;
+  /** null si la caja no tuvo dólares. */
+  expectedUsd: number | null; countedUsd: number | null; differenceUsd: number | null;
+};
 
 type Props = {
   session: SessionInfo | null;
@@ -45,17 +51,21 @@ type Props = {
   mesasAbiertas?: MesaAbiertaAlCerrar[];
   /** Rubros activos, para decir en qué se gastó. */
   rubros?: { id: number; nombre: string }[];
+  /** La tienda tiene cotización: se puede abrir con dólares y cobrar en dólares. */
+  aceptaDolares?: boolean;
 };
 
 export function CajaClient({
   session, openedByName, totals, movements, cobrosCuenta, isOwner, ventasDelTurno, mesasAbiertas: mesasIniciales = [],
-  rubros = [],
+  rubros = [], aceptaDolares = false,
 }: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const { pendientes } = useEstadoOffline();
 
   const [openingCash, setOpeningCash] = useState("");
+  const [openingUsd, setOpeningUsd] = useState("");
+  const [countedUsd, setCountedUsd] = useState("");
   const [openError, setOpenError] = useState("");
 
   const [countedCash, setCountedCash] = useState("");
@@ -65,6 +75,11 @@ export function CajaClient({
   const [cerrarConMesas, setCerrarConMesas] = useState(false);
   const [pedirMotivo, setPedirMotivo] = useState(false);
   const [closedResult, setClosedResult] = useState<ClosedResult | null>(null);
+
+  // La caja tuvo dólares (apertura o cobros en billetes): el cierre los
+  // cuenta aparte. Si no, el campo no aparece y el cierre es el de siempre.
+  const cajaConDolares =
+    (session?.openingUsd ?? 0) > 0 || totals.some((t) => t.method === "efectivo_usd");
 
   const [movKind, setMovKind] = useState<"gasto" | "egreso">("gasto");
   const [movAmount, setMovAmount] = useState("");
@@ -92,13 +107,14 @@ export function CajaClient({
   function submitOpen(e: React.FormEvent) {
     e.preventDefault();
     startTransition(async () => {
-      const res = await openSession(Number(openingCash));
+      const res = await openSession(Number(openingCash), Number(openingUsd) || 0);
       if ("error" in res && res.error) {
         setOpenError(res.error);
         return;
       }
       setOpenError("");
       setOpeningCash("");
+      setOpeningUsd("");
       router.refresh();
     });
   }
@@ -117,7 +133,10 @@ export function CajaClient({
       return;
     }
     startTransition(async () => {
-      const res = await closeSession(Number(countedCash), notes, cerrarConMesas);
+      const res = await closeSession(
+        Number(countedCash), notes, cerrarConMesas,
+        cajaConDolares ? Number(countedUsd) : undefined,
+      );
       if ("error" in res && res.error) {
         setCloseError(res.error);
         if ("mesasAbiertas" in res && res.mesasAbiertas) {
@@ -134,7 +153,11 @@ export function CajaClient({
           expectedCash: res.expectedCash ?? 0,
           countedCash: Number(countedCash),
           difference: res.difference ?? 0,
+          expectedUsd: res.expectedUsd ?? null,
+          countedUsd: res.countedUsd ?? null,
+          differenceUsd: res.differenceUsd ?? null,
         });
+        setCountedUsd("");
         router.refresh();
       }
     });
@@ -164,6 +187,28 @@ export function CajaClient({
             tone={matches ? "success" : "destructive"}
             hint={matches ? "La caja cuadra." : "Revisar el conteo."}
           />
+          {/* La caja en dólares se arquea aparte y en dólares: un faltante de
+              US$ 20 es eso, no "lo que valían" a una cotización. */}
+          {closedResult.expectedUsd != null && (
+            <>
+              <dl className="space-y-2 text-sm">
+                <div className="flex items-baseline justify-between">
+                  <dt className="text-muted-foreground">Dólares esperados</dt>
+                  <dd className="figure font-medium">{money(closedResult.expectedUsd, "USD")}</dd>
+                </div>
+                <div className="flex items-baseline justify-between">
+                  <dt className="text-muted-foreground">Dólares contados</dt>
+                  <dd className="figure font-medium">{money(closedResult.countedUsd, "USD")}</dd>
+                </div>
+              </dl>
+              <StatTile
+                label="Diferencia en dólares"
+                value={money(closedResult.differenceUsd, "USD")}
+                tone={closedResult.differenceUsd === 0 ? "success" : "destructive"}
+                hint={closedResult.differenceUsd === 0 ? "Los dólares cuadran." : "Revisar el conteo de dólares."}
+              />
+            </>
+          )}
           {/* El momento en que se quiere el papel del turno es este, no tres
               pantallas más adelante. Solo al dueño: la hoja lo redirige al
               empleado, y un botón que no lleva a ningún lado es peor que
@@ -206,6 +251,20 @@ export function CajaClient({
                 onChange={(e) => setOpeningCash(e.target.value)}
               />
             </div>
+            {aceptaDolares && (
+              <div className="space-y-2">
+                <Label htmlFor="opening-usd">Dólares iniciales (opcional)</Label>
+                <Input
+                  id="opening-usd"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="0,00"
+                  value={openingUsd}
+                  onChange={(e) => setOpeningUsd(e.target.value)}
+                />
+              </div>
+            )}
             {openError && (
               <Notice tone="danger" role="alert">
                 {openError}
@@ -237,6 +296,9 @@ export function CajaClient({
           </p>
           <p className="mt-0.5 text-muted-foreground">
             Monto inicial <span className="figure text-foreground">{money(session.openingCash)}</span>
+            {(session.openingUsd ?? 0) > 0 && (
+              <> · <span className="figure text-foreground">{money(session.openingUsd, "USD")}</span></>
+            )}
           </p>
         </Notice>
 
@@ -254,6 +316,9 @@ export function CajaClient({
                     <span>
                       {METHOD_LABEL[t.method] ?? t.method}{" "}
                       <span className="text-muted-foreground">· {number(t.count)} pago(s)</span>
+                      {t.method === "efectivo_usd" && (t.usd ?? 0) > 0 && (
+                        <span className="figure text-muted-foreground"> · {money(t.usd, "USD")} en billetes</span>
+                      )}
                     </span>
                     <span className="figure font-medium">{money(t.total)}</span>
                   </li>
@@ -413,6 +478,21 @@ export function CajaClient({
                 onChange={(e) => setCountedCash(e.target.value)}
               />
             </div>
+            {cajaConDolares && (
+              <div className="space-y-2">
+                <Label htmlFor="counted-usd">Dólares contados</Label>
+                <Input
+                  id="counted-usd"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  placeholder="0,00"
+                  value={countedUsd}
+                  onChange={(e) => setCountedUsd(e.target.value)}
+                />
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="notes">Notas{pedirMotivo ? "" : " (opcional)"}</Label>
               <Input

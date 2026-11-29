@@ -37,6 +37,7 @@ const MAX_REMITOS = 500;
 
 const METODO: Record<string, string> = {
   efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta", cuenta: "Cuenta",
+  efectivo_usd: "Efectivo US$",
 };
 
 export default async function CierrePage({ params }: { params: Promise<{ sessionId: string }> }) {
@@ -122,7 +123,10 @@ export default async function CierrePage({ params }: { params: Promise<{ session
                         dos, asi que la suma de esta columna ya no es la cantidad de
                         ventas del turno. Decir "venta(s)" daria una cifra que no
                         cuadra con nada, y el dueño la usa para controlar. */}
-                    <td className="figure py-1 text-right text-muted-foreground">{number(m.count)} pago(s)</td>
+                    <td className="figure py-1 text-right text-muted-foreground">
+                      {number(m.count)} pago(s)
+                      {m.method === "efectivo_usd" && ` · ${money(cierre.dolaresCobrados, "USD")} en billetes`}
+                    </td>
                     <td className="figure py-1 text-right font-medium">{money(m.total)}</td>
                   </tr>
                 ))}
@@ -195,6 +199,34 @@ export default async function CierrePage({ params }: { params: Promise<{ session
               </tr>
             </tbody>
           </table>
+
+          {/* La caja en dólares, en dólares. Solo si tuvo: en una tienda que
+              no los usa, tres filas en cero en cada cierre serían ruido. */}
+          {(s.openingUsd > 0 || cierre.dolaresCobrados > 0 || s.expectedUsd != null) && (
+            <table className="mt-3 w-full text-sm">
+              <tbody>
+                <tr className="border-b border-border">
+                  <td className="py-1">
+                    Dólares esperados
+                    <span className="block text-xs text-muted-foreground">
+                      inicial {money(s.openingUsd, "USD")} + billetes cobrados {money(cierre.dolaresCobrados, "USD")}
+                    </span>
+                  </td>
+                  <td className="figure py-1 text-right font-medium">{money(cierre.dolaresEsperados, "USD")}</td>
+                </tr>
+                <tr className="border-b border-border">
+                  <td className="py-1">Dólares contados</td>
+                  <td className="figure py-1 text-right">{abierta ? "—" : money(s.countedUsd, "USD")}</td>
+                </tr>
+                <tr className="border-t border-border-strong">
+                  <td className="py-1 font-semibold">Diferencia en dólares</td>
+                  <td className={`figure py-1 text-right font-bold ${s.differenceUsd ? "text-destructive" : ""}`}>
+                    {abierta || s.differenceUsd == null ? "—" : money(s.differenceUsd, "USD")}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          )}
 
           {s.notes && <p className="mt-2 text-xs"><span className="ledger-label">Notas</span> {s.notes}</p>}
 

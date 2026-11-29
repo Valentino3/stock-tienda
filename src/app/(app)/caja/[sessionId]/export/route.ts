@@ -57,6 +57,16 @@ export async function GET(_req: Request, ctx: { params: Promise<{ sessionId: str
   arqueo.addRow(["Efectivo esperado (guardado al cerrar)", s.expectedCash ?? ""]);
   arqueo.addRow(["Efectivo contado", s.countedCash ?? ""]);
   arqueo.addRow(["Diferencia", s.difference ?? ""]);
+  // La caja en dólares, en dólares. Solo si la tuvo.
+  if (s.openingUsd > 0 || c.dolaresCobrados > 0 || s.expectedUsd != null) {
+    arqueo.addRow([]);
+    arqueo.addRow(["Dólares iniciales (US$)", s.openingUsd]);
+    arqueo.addRow(["Dólares cobrados en billetes (US$)", c.dolaresCobrados]);
+    arqueo.addRow(["Dólares esperados (recalculado, US$)", c.dolaresEsperados]);
+    arqueo.addRow(["Dólares esperados (guardado al cerrar, US$)", s.expectedUsd ?? ""]);
+    arqueo.addRow(["Dólares contados (US$)", s.countedUsd ?? ""]);
+    arqueo.addRow(["Diferencia en dólares (US$)", s.differenceUsd ?? ""]);
+  }
   arqueo.addRow(["Notas", s.notes ?? ""]);
   arqueo.addRow([]);
   // Las dos inconsistencias que el documento declara, también acá: si solo

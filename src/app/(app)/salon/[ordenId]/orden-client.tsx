@@ -10,6 +10,7 @@ import { Notice } from "@/components/ui/notice";
 import { money, number } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { aUsd, type Moneda } from "@/domain/moneda";
+import { pesosDeDolares, toleranciaConversion } from "@/domain/pagos";
 import type { Order, OrderItem, Sale } from "@/db/schema";
 import {
   agregarVariosALaComanda, anularLinea, buscarParaComanda, cambiarCantidadDeItem, cambiarMozo,
@@ -30,9 +31,15 @@ const METODOS = [
   { value: "transferencia", label: "Transferencia" },
   { value: "tarjeta", label: "Tarjeta" },
   { value: "cuenta", label: "Cuenta" },
+  // Billetes de dólar. Solo si la tienda tiene cotización: ver `metodosVisibles`.
+  { value: "efectivo_usd", label: "Dólares" },
 ] as const;
 
 type Metodo = (typeof METODOS)[number]["value"];
+
+const MONTOS_VACIOS: Record<Metodo, string> = {
+  efectivo: "", transferencia: "", tarjeta: "", cuenta: "", efectivo_usd: "",
+};
 
 export function OrdenClient({
   orden, items, clientes, ventas, titulo, mozos, mesasLibres, carta, usdRate = null,
@@ -59,7 +66,6 @@ export function OrdenClient({
   const [metodo, setMetodo] = useState<Metodo>("efectivo");
   // Moneda de los papeles del cobro. La plata es en pesos igual.
   const [moneda, setMoneda] = useState<Moneda>("ARS");
-  const enDolares = moneda === "USD" && usdRate != null;
   const [clientId, setClientId] = useState("");
   const [seleccion, setSeleccion] = useState<number[]>([]);
   const [error, setError] = useState("");
@@ -67,9 +73,7 @@ export function OrdenClient({
   const [descuento, setDescuento] = useState("");
   // Pago con varios medios: «20 mil en efectivo y el resto con tarjeta».
   const [dividido, setDividido] = useState(false);
-  const [montos, setMontos] = useState<Record<Metodo, string>>(
-    { efectivo: "", transferencia: "", tarjeta: "", cuenta: "" },
-  );
+  const [montos, setMontos] = useState<Record<Metodo, string>>(MONTOS_VACIOS);
   const [personas, setPersonas] = useState("");
   // Clave del intento de cobro. Se conserva si la red se corta en el medio, y
   // el reintento devuelve el cobro que ya entró en vez de cobrar otra vez.
@@ -108,10 +112,22 @@ export function OrdenClient({
     : tipoDescuento === "percent" ? totalACobrar * Math.min(valorDescuento, 100) / 100
     : Math.min(valorDescuento, totalACobrar);
   const aCobrar = Math.round((totalACobrar - montoDescuento) * 100) / 100;
-  const pagosDivididos = METODOS
-    .map((m) => ({ method: m.value, amount: Math.round((Number(montos[m.value].replace(",", ".")) || 0) * 100) / 100 }))
-    .filter((p) => p.amount > 0);
-  const resta = Math.round((aCobrar - pagosDivididos.reduce((a, p) => a + p.amount, 0)) * 100) / 100;
+  const metodosVisibles = METODOS.filter((m) => m.value !== "efectivo_usd" || usdRate != null);
+  const leer = (m: Metodo) => Math.round((Number(montos[m].replace(",", ".")) || 0) * 100) / 100;
+  // En dólares el campo son billetes; `amount` es su equivalente en pesos para
+  // sumar acá. El servidor lo recalcula a la cotización de la venta.
+  const pagosDivididos = metodosVisibles
+    .map((m) => (m.value === "efectivo_usd"
+      ? { method: m.value, usdAmount: leer(m.value), amount: pesosDeDolares(leer(m.value), usdRate ?? 0) }
+      : { method: m.value, amount: leer(m.value) }))
+    .filter((p) => ("usdAmount" in p ? (p.usdAmount ?? 0) > 0 : p.amount > 0));
+  const conDolares = pagosDivididos.some((p) => p.method === "efectivo_usd");
+  const restaBruta = Math.round((aCobrar - pagosDivididos.reduce((a, p) => a + p.amount, 0)) * 100) / 100;
+  // El redondeo al centavo de dólar no es "falta": mismo criterio que el servidor.
+  const resta = conDolares && usdRate != null && Math.abs(restaBruta) <= toleranciaConversion(usdRate) ? 0 : restaBruta;
+  // Cobrar con billetes de dólar hace la venta en dólares (ver /vender).
+  const usaDolares = dividido ? conDolares : metodo === "efectivo_usd";
+  const enDolares = usdRate != null && (moneda === "USD" || usaDolares);
   const usaCuenta = dividido ? pagosDivididos.some((p) => p.method === "cuenta") : metodo === "cuenta";
   const nPersonas = Math.floor(Number(personas));
 
@@ -309,7 +325,7 @@ export function OrdenClient({
         );
         setSeleccion([]);
         setDescuento("");
-        setMontos({ efectivo: "", transferencia: "", tarjeta: "", cuenta: "" });
+        setMontos(MONTOS_VACIOS);
         setDividido(false);
         setMoneda("ARS");
         if (!res.parcial) router.push("/salon");
@@ -854,7 +870,7 @@ export function OrdenClient({
 
               {!dividido ? (
                 <div className="grid grid-cols-2 gap-2">
-                  {METODOS.map((m) => (
+                  {metodosVisibles.map((m) => (
                     <button
                       key={m.value}
                       type="button"
@@ -873,7 +889,7 @@ export function OrdenClient({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {METODOS.map((m) => (
+                  {metodosVisibles.map((m) => (
                     <div key={m.value} className="flex items-center gap-2">
                       <span className="w-28 text-sm">{m.label}</span>
                       <Input
@@ -890,7 +906,9 @@ export function OrdenClient({
                         aria-label={`Poner lo que falta en ${m.label.toLowerCase()}`}
                         onClick={() => setMontos((prev) => {
                           const actual = Number(prev[m.value].replace(",", ".")) || 0;
-                          return { ...prev, [m.value]: String(Math.round((actual + resta) * 100) / 100) };
+                          // En dólares, lo que falta en billetes.
+                          const suma = m.value === "efectivo_usd" && usdRate != null ? aUsd(resta, usdRate) : resta;
+                          return { ...prev, [m.value]: String(Math.round((actual + suma) * 100) / 100) };
                         })}
                       >
                         Resto

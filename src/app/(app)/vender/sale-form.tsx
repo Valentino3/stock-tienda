@@ -17,6 +17,7 @@ import { ItemLibreForm } from "./item-libre-form";
 import { money, number } from "@/lib/format";
 import type { PriceList } from "@/domain/sales";
 import { aUsd, type Moneda } from "@/domain/moneda";
+import { pesosDeDolares, toleranciaConversion } from "@/domain/pagos";
 import { buscarEnCatalogo, MIN_CARACTERES } from "@/lib/offline/busqueda";
 import { esErrorDeRed } from "@/lib/errores-red";
 import {
@@ -29,7 +30,7 @@ import { MAX_UNIDADES, sanitizarCantidad, cantidadTipeada } from "./cantidad";
 import { TicketOffline } from "./ticket-offline";
 
 type SearchResult = Awaited<ReturnType<typeof searchVariants>>[number];
-type PaymentMethod = "efectivo" | "transferencia" | "tarjeta" | "cuenta";
+type PaymentMethod = "efectivo" | "transferencia" | "tarjeta" | "cuenta" | "efectivo_usd";
 /**
  * Un cliente creado sin conexión todavía no tiene id: el servidor lo asigna al
  * sincronizar. Hasta entonces se lo referencia por `uid`, y el `<Select>` usa
@@ -116,7 +117,13 @@ const PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
   { value: "transferencia", label: "Transferencia" },
   { value: "tarjeta", label: "Tarjeta" },
   { value: "cuenta", label: "Cuenta" },
+  // Billetes de dólar. Solo con cotización y con conexión: ver `metodosVisibles`.
+  { value: "efectivo_usd", label: "Dólares" },
 ];
+
+const MONTOS_VACIOS: Record<PaymentMethod, string> = {
+  efectivo: "", transferencia: "", tarjeta: "", cuenta: "", efectivo_usd: "",
+};
 
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -309,9 +316,7 @@ export function SaleForm({
   // carrito: un reparto a medias recuperado horas despues es plata mal
   // asignada esperando a que alguien apriete Cobrar.
   const [dividido, setDividido] = useState(false);
-  const [montos, setMontos] = useState<Record<PaymentMethod, string>>({
-    efectivo: "", transferencia: "", tarjeta: "", cuenta: "",
-  });
+  const [montos, setMontos] = useState<Record<PaymentMethod, string>>(MONTOS_VACIOS);
   // Uno mismo primero: el caso frecuente tiene que estar arriba, y el nombre
   // propio se reconoce más rápido que una posición alfabética.
   const vendedoresOrdenados = [
@@ -707,16 +712,35 @@ export function SaleForm({
   // Sin cotización no se ofrece el dólar, y un carrito que venía en dólares
   // vuelve a pesos en vez de imprimir un papel sin conversión.
   const cotizacionUsd = offline ? (meta?.usdRate ?? null) : usdRate;
-  const monedaVenta: Moneda = cotizacionUsd != null ? moneda : "ARS";
   const totalUsd = cotizacionUsd != null ? aUsd(total, cotizacionUsd) : null;
   const totalDiscount = round2(lines.reduce((acc, l) => acc + l.discount, 0) + saleDiscount);
   const units = cart.reduce((acc, i) => acc + i.quantity, 0);
 
-  const pagosDivididos = PAYMENT_METHODS
-    .map((m) => ({ method: m.value, amount: Number(montos[m.value].replace(",", ".")) || 0 }))
-    .filter((p) => p.amount > 0);
+  // Billetes de dólar: solo con cotización y con conexión. Sin conexión la
+  // cola guarda un medio en pesos (ver VentaEnCola).
+  const puedeDolares = cotizacionUsd != null && !offline;
+  const metodosVisibles = PAYMENT_METHODS.filter((m) => m.value !== "efectivo_usd" || puedeDolares);
+  const leerMonto = (m: PaymentMethod) => Number(montos[m].replace(",", ".")) || 0;
+  // En dólares el campo son billetes; `amount` es su equivalente en pesos, que
+  // es lo que se suma acá. El servidor recalcula ese equivalente igual.
+  const pagosDivididos = metodosVisibles
+    .map((m) => (m.value === "efectivo_usd"
+      ? { method: m.value, usdAmount: leerMonto(m.value), amount: pesosDeDolares(leerMonto(m.value), cotizacionUsd ?? 0) }
+      : { method: m.value, amount: leerMonto(m.value) }))
+    .filter((p) => ("usdAmount" in p ? (p.usdAmount ?? 0) > 0 : p.amount > 0));
+  const conDolares = pagosDivididos.some((p) => p.method === "efectivo_usd");
   const asignado = round2(pagosDivididos.reduce((a, p) => a + p.amount, 0));
-  const falta = round2(total - asignado);
+  const faltaBruta = round2(total - asignado);
+  // Con billetes de dólar, una diferencia de redondeo al centavo de dólar no
+  // es falta: el total en dólares ya viene redondeado. Mismo criterio que el
+  // servidor (`resolverPagosEnDolares`).
+  const falta = conDolares && cotizacionUsd != null && Math.abs(faltaBruta) <= toleranciaConversion(cotizacionUsd)
+    ? 0
+    : faltaBruta;
+  // Cobrar con billetes de dólar hace la venta en dólares: es la cotización
+  // con la que se pasan a pesos, y el papel tiene que mostrar lo que se pagó.
+  const usaDolares = dividido ? conDolares : paymentMethod === "efectivo_usd";
+  const monedaVenta: Moneda = cotizacionUsd == null ? "ARS" : usaDolares ? "USD" : moneda;
   // Con pago dividido, "hay parte a cuenta" reemplaza a "el medio es cuenta".
   const fiado = dividido
     ? round2(pagosDivididos.filter((p) => p.method === "cuenta").reduce((a, p) => a + p.amount, 0))
@@ -726,7 +750,9 @@ export function SaleForm({
   function completarResto(m: PaymentMethod) {
     const otros = round2(pagosDivididos.filter((p) => p.method !== m).reduce((a, p) => a + p.amount, 0));
     const resto = round2(total - otros);
-    setMontos((prev) => ({ ...prev, [m]: resto > 0 ? String(resto) : "" }));
+    // En dólares, el resto en billetes.
+    const valor = m === "efectivo_usd" && cotizacionUsd != null ? aUsd(resto, cotizacionUsd) : resto;
+    setMontos((prev) => ({ ...prev, [m]: valor > 0 ? String(valor) : "" }));
   }
 
   function confirmSale() {
@@ -829,7 +855,7 @@ export function SaleForm({
         setPaymentMethod("efectivo");
         setMoneda("ARS");
         setDividido(false);
-        setMontos({ efectivo: "", transferencia: "", tarjeta: "", cuenta: "" });
+        setMontos(MONTOS_VACIOS);
         // Un vendedor pegado entre ventas es el modo de falla silencioso de
         // toda la feature: la venta siguiente se le acredita al compañero sin
         // que nadie lo note.
@@ -850,6 +876,13 @@ export function SaleForm({
    * lo respeta y avisa si el catálogo cambió mientras tanto.
    */
   async function guardarVentaOffline(uid: string, clienteId: number | null, clienteUid: string | null) {
+    // Se cortó internet con "Dólares" elegido: la cola no sabe guardar
+    // billetes de dólar, y pasarlos a "efectivo" metería dólares en el
+    // arqueo de pesos.
+    if (paymentMethod === "efectivo_usd") {
+      setError("Sin conexión no se puede cobrar con dólares. Elegí otro medio.");
+      return;
+    }
     const venta: VentaEnCola = {
       uid,
       capturadoEn: new Date().toISOString(),
@@ -897,7 +930,7 @@ export function SaleForm({
     setPaymentMethod("efectivo");
     setMoneda("ARS");
     setDividido(false);
-    setMontos({ efectivo: "", transferencia: "", tarjeta: "", cuenta: "" });
+    setMontos(MONTOS_VACIOS);
     setSellerId(usuarioId);
   }
 
@@ -1322,7 +1355,7 @@ export function SaleForm({
                 puede volverse mas lento por una feature que se usa poco. */}
             {!dividido ? (
               <div className="grid grid-cols-2 gap-2">
-                {PAYMENT_METHODS.map((m) => (
+                {metodosVisibles.map((m) => (
                   <Button
                     key={m.value}
                     type="button"
@@ -1336,7 +1369,7 @@ export function SaleForm({
               </div>
             ) : (
               <div className="space-y-2">
-                {PAYMENT_METHODS.map((m) => (
+                {metodosVisibles.map((m) => (
                   <div key={m.value} className="flex items-center gap-2">
                     <span className="w-28 shrink-0 text-sm">{m.label}</span>
                     <Input
@@ -1387,9 +1420,14 @@ export function SaleForm({
                   // el medio ya elegido con el total completo.
                   setMontos(
                     proximo
-                      ? { efectivo: "", transferencia: "", tarjeta: "", cuenta: "",
-                          [paymentMethod]: total > 0 ? String(total) : "" }
-                      : { efectivo: "", transferencia: "", tarjeta: "", cuenta: "" },
+                      ? {
+                          ...MONTOS_VACIOS,
+                          // En dólares el campo es en billetes, no en pesos.
+                          [paymentMethod]: paymentMethod === "efectivo_usd"
+                            ? (totalUsd != null && totalUsd > 0 ? String(totalUsd) : "")
+                            : (total > 0 ? String(total) : ""),
+                        }
+                      : MONTOS_VACIOS,
                   );
                 }}
               >

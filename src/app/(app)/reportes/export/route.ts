@@ -6,7 +6,9 @@ import {
   getSalesReport, getTopProducts, getLowStock, getCashMovementsReport, getClientAccountReport,
 } from "@/domain/reports";
 
-const METHOD: Record<string, string> = { efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta", cuenta: "Cuenta" };
+const METHOD: Record<string, string> = {
+  efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta", cuenta: "Cuenta", efectivo_usd: "Efectivo US$",
+};
 const KIND: Record<string, string> = { gasto: "Gastos", egreso: "Egresos" };
 
 export async function GET(req: Request) {

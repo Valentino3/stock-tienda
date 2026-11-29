@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { requireStore } from "@/lib/session";
 import { varianteItemLibre } from "@/domain/item-libre";
 import { createSale, type Discount } from "@/domain/sales";
-import { esMetodoValido, type Pago, type PaymentMethod } from "@/domain/pagos";
+import { pagoValido, type Pago, type PaymentMethod } from "@/domain/pagos";
 import { searchVariants as searchVariantsQuery } from "@/domain/catalog";
 import { createClient } from "@/domain/clients";
 import { DOC_CUIT, DOC_DNI, normalizarDoc, validarCuit } from "@/domain/fiscal-catalogs";
@@ -74,6 +74,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   ITEM_LIBRE_INVALIDO: "El ítem libre necesita un nombre y un precio mayor a cero.",
   SIN_COTIZACION: "La tienda no tiene cotización del dólar: cargala en Precios o cobrá en pesos.",
   MONEDA_INVALIDA: "Moneda inválida.",
+  PAGO_USD_REQUIERE_DOLARES: "Para cobrar con dólares, elegí Dólares como moneda de la venta.",
+  PAGO_USD_SIN_COTIZACION: "La tienda no tiene cotización del dólar: cargala en Precios.",
 };
 
 // Un uid válido es el crypto.randomUUID() que arma el carrito en el cliente.
@@ -117,7 +119,7 @@ export async function submitSale(input: {
   if (input.pagos !== undefined) {
     const pagosInvalidos =
       !Array.isArray(input.pagos) || input.pagos.length === 0 ||
-      input.pagos.some((p) => !esMetodoValido(p?.method) || !Number.isFinite(p?.amount) || p.amount <= 0);
+      input.pagos.some((p) => !pagoValido(p));
     if (pagosInvalidos) return { error: "Pago inválido" };
   }
   if (input.uid !== undefined && !UUID_RE.test(input.uid)) return { error: "Identificador de venta inválido" };

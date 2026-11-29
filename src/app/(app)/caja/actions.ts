@@ -2,7 +2,7 @@
 import { db } from "@/db";
 import { requireStore, requireStoreOwner } from "@/lib/session";
 import { openCashSession, closeCashSession, getOpenSession, createCashMovement } from "@/domain/cash";
-import type { MesaAbiertaAlCerrar } from "@/domain/cierre-reglas";
+import { UMBRAL_DIFERENCIA_CON_MOTIVO, type MesaAbiertaAlCerrar } from "@/domain/cierre-reglas";
 import { money } from "@/lib/format";
 import { revalidatePath } from "next/cache";
 
@@ -42,11 +42,12 @@ export async function addEgreso(amount: number, description: string) {
   return recordMovement("egreso", storeId, id, amount, description);
 }
 
-export async function openSession(openingCash: number) {
+export async function openSession(openingCash: number, openingUsd = 0) {
   const { id, storeId } = await requireStore();
   if (openingCash < 0) return { error: "Monto inválido" };
+  if (!Number.isFinite(openingUsd) || openingUsd < 0) return { error: "Monto en dólares inválido" };
   try {
-    await openCashSession(db, { storeId, userId: id, openingCash });
+    await openCashSession(db, { storeId, userId: id, openingCash, openingUsd });
   } catch {
     return { error: "Ya hay una caja abierta" };
   }
@@ -54,9 +55,16 @@ export async function openSession(openingCash: number) {
   return { ok: true };
 }
 
-export async function closeSession(countedCash: number, notes: string, confirmarMesasAbiertas = false) {
+export async function closeSession(
+  countedCash: number, notes: string, confirmarMesasAbiertas = false,
+  /** Billetes de dólar contados. Ausente si la caja no tuvo dólares. */
+  countedUsd?: number,
+) {
   const { id, storeId } = await requireStore();
   if (!Number.isFinite(countedCash) || countedCash < 0) return { error: "Monto inválido" };
+  if (countedUsd !== undefined && (!Number.isFinite(countedUsd) || countedUsd < 0)) {
+    return { error: "Monto en dólares inválido" };
+  }
   const open = await getOpenSession(db, storeId);
   if (!open) return { error: "No hay caja abierta" };
   let closed;
@@ -64,6 +72,7 @@ export async function closeSession(countedCash: number, notes: string, confirmar
     closed = await closeCashSession(db, {
       storeId, sessionId: open.id, userId: id, countedCash, notes: notes || undefined,
       confirmarMesasAbiertas: confirmarMesasAbiertas === true,
+      countedUsd,
     });
   } catch (e) {
     const codigo = e instanceof Error ? e.message : "";
@@ -75,8 +84,17 @@ export async function closeSession(countedCash: number, notes: string, confirmar
         mesasAbiertas: mesas,
       };
     }
+    if (codigo === "FALTA_CONTEO_USD") {
+      return { error: "La caja tuvo dólares: contalos y anotá cuántos hay.", pedirDolares: true as const };
+    }
     if (codigo === "DIFERENCIA_SIN_MOTIVO") {
-      const diferencia = (e as Error & { diferencia: number }).diferencia;
+      const { diferencia, diferenciaUsd } = e as Error & { diferencia: number; diferenciaUsd?: number | null };
+      if (diferenciaUsd != null && Math.abs(diferencia) < UMBRAL_DIFERENCIA_CON_MOTIVO) {
+        return {
+          error: `Los dólares ${diferenciaUsd < 0 ? "tienen un faltante" : "tienen un sobrante"} de ${money(Math.abs(diferenciaUsd), "USD")}. Anotá el motivo en Notas para cerrar.`,
+          pedirMotivo: true as const,
+        };
+      }
       return {
         error: `La caja ${diferencia < 0 ? "tiene un faltante" : "tiene un sobrante"} de ${money(Math.abs(diferencia))}. Anotá el motivo en Notas para cerrar.`,
         pedirMotivo: true as const,
@@ -86,5 +104,8 @@ export async function closeSession(countedCash: number, notes: string, confirmar
   }
   revalidatePath("/caja"); revalidatePath("/vender");
   // El id vuelve para poder ofrecer la descarga del cierre sin otra consulta.
-  return { ok: true as const, sessionId: closed.id, expectedCash: closed.expectedCash, difference: closed.difference };
+  return {
+    ok: true as const, sessionId: closed.id, expectedCash: closed.expectedCash, difference: closed.difference,
+    expectedUsd: closed.expectedUsd, countedUsd: closed.countedUsd, differenceUsd: closed.differenceUsd,
+  };
 }

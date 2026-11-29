@@ -56,8 +56,11 @@ export type Remito = {
   sellerName: string;
   /** El medio PREDOMINANTE. Para la plata por medio estan `pagos`. */
   paymentMethod: string;
-  /** Los medios con los que se cobro. Una sola entrada en el caso comun. */
-  pagos: { method: string; amount: number }[];
+  /**
+   * Los medios con los que se cobro. Una sola entrada en el caso comun.
+   * `usdAmount`: los billetes de dólar de un pago `efectivo_usd`.
+   */
+  pagos: { method: string; amount: number; usdAmount?: number | null }[];
   clientName: string | null;
   voided: boolean;
   voidedReason: string | null;
@@ -97,6 +100,13 @@ export type CierreDeCaja = {
    * no coinciden, entraron ventas tardías.
    */
   efectivoEsperado: number;
+  /**
+   * La caja en dólares: `openingUsd + billetes cobrados`. Igual que el de
+   * pesos, recalculado para auto-verificarse contra `expectedUsd`.
+   */
+  dolaresEsperados: number;
+  /** Billetes de dólar cobrados en ventas vivas del turno. */
+  dolaresCobrados: number;
 };
 
 export async function getCashSessionClose(
@@ -164,6 +174,9 @@ export async function getCashSessionClose(
   const totalSalidas = round2((movs as any[]).reduce((a, m) => a + m.amount, 0));
   const efectivoCuenta = round2((cobrosCuenta as any[]).reduce((a, m) => a + m.amount, 0));
   const efectivo = porMedio.find((m) => m.method === "efectivo")?.total ?? 0;
+  const dolaresCobrados = round2(
+    vivas.flatMap((r) => r.pagos).reduce((a, p) => a + (p.method === "efectivo_usd" ? p.usdAmount ?? 0 : 0), 0),
+  );
 
   const anuladasList = remitos.filter((r) => r.voided);
   const tardiasList = remitos.filter((r) => r.posteriorAlCierre && !r.voided);
@@ -187,6 +200,8 @@ export async function getCashSessionClose(
       total: round2(tardiasList.reduce((a, r) => a + r.total, 0)),
     },
     efectivoEsperado: round2(session.openingCash + efectivo + efectivoCuenta - totalSalidas),
+    dolaresEsperados: round2(session.openingUsd + dolaresCobrados),
+    dolaresCobrados,
   };
 }
 
@@ -277,15 +292,20 @@ async function armarRemitos(db: any, condicion: any, cerradaEn: Date | null): Pr
   // pago dividido, la plata por medio de la hoja de cierre sale de aca.
   const pagosFilas = saleIds.length
     ? await db
-        .select({ saleId: salePayments.saleId, method: salePayments.method, amount: salePayments.amount })
+        .select({
+          saleId: salePayments.saleId, method: salePayments.method, amount: salePayments.amount,
+          usdAmount: salePayments.usdAmount,
+        })
         .from(salePayments)
         .where(inArray(salePayments.saleId, saleIds))
         .orderBy(asc(salePayments.id))
     : [];
-  const pagosPorVenta = new Map<number, { method: string; amount: number }[]>();
+  const pagosPorVenta = new Map<number, { method: string; amount: number; usdAmount?: number | null }[]>();
   for (const p of pagosFilas as any[]) {
     const lista = pagosPorVenta.get(p.saleId) ?? [];
-    lista.push({ method: p.method, amount: p.amount });
+    lista.push(p.usdAmount != null
+      ? { method: p.method, amount: p.amount, usdAmount: p.usdAmount }
+      : { method: p.method, amount: p.amount });
     pagosPorVenta.set(p.saleId, lista);
   }
 

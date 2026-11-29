@@ -309,6 +309,13 @@
       "when": 1795970172227,
       "tag": "0043_moneda_por_venta",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1795970507307,
+      "tag": "0044_caja_en_dolares",
+      "breakpoints": true
     }
   ]
 }
