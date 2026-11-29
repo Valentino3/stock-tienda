@@ -168,7 +168,9 @@ export const paymentMethodEnum = pgEnum("payment_method", ["efectivo", "transfer
 // Un movimiento mal cargado no se borra ni se edita: se ANULA (`voided`) y
 // deja de contar, pero queda en el historial con quién, cuándo y por qué.
 export const clientMovementTypeEnum = pgEnum("client_movement_type", ["cargo", "pago", "anulacion", "credito", "ajuste"]);
-export const movementTypeEnum = pgEnum("movement_type", ["venta", "reposicion", "ajuste", "anulacion"]);
+// `venta_externa`: lo que se vendió en otra plataforma (Tienda Nube,
+// MercadoLibre) y se descuenta acá. Ver src/domain/sync-stock.ts.
+export const movementTypeEnum = pgEnum("movement_type", ["venta", "reposicion", "ajuste", "anulacion", "venta_externa"]);
 // Movimientos de efectivo que SALEN de la caja (restan del esperado al cerrar):
 // gasto = compra/pago operativo (empleado); egreso = retiro de efectivo (dueño).
 export const cashMovementKindEnum = pgEnum("cash_movement_kind", ["gasto", "egreso"]);
@@ -895,10 +897,127 @@ export const stockMovements = pgTable("stock_movements", {
   type: movementTypeEnum("type").notNull(),
   quantity: integer("quantity").notNull(), // con signo: venta negativo, reposición positivo
   createdAt: timestamp("created_at").notNull().defaultNow(),
-  userId: text("user_id").notNull().references(() => user.id),
+  /**
+   * Quién movió la mercadería. Null solo en los movimientos que vienen de
+   * otra plataforma (`venta_externa` y su anulación): ahí no hay un usuario
+   * de esta app que responda, y `external_ref` dice de dónde vino.
+   */
+  userId: text("user_id").references(() => user.id),
   saleId: integer("sale_id").references(() => sales.id),
   reason: text("reason"),
-});
+  /** "tiendanube:123456": la orden externa que originó el movimiento. */
+  externalRef: text("external_ref"),
+}, (t) => [
+  // Anular una orden externa busca sus movimientos por acá. Parcial: casi
+  // todos los movimientos son de acá y no tienen referencia externa.
+  index("stock_movements_external_ref_idx").on(t.externalRef).where(sql`${t.externalRef} is not null`),
+]);
+
+// ---- sincronización de stock con otras plataformas ----
+//
+// Esta app es la fuente de verdad del stock: es la que el local actualiza
+// todo el día. Cuando acá cambia el stock de una variante vinculada, se
+// empuja el valor ABSOLUTO a cada plataforma; cuando una plataforma vende, se
+// descuenta acá y se vuelve a empujar. Siempre absoluto, nunca deltas: una
+// notificación repetida o un reintento dejan el mismo número.
+
+export const PROVEEDORES_STOCK = ["tiendanube", "mercadolibre"] as const;
+
+/** Una tienda conectada a una plataforma. Una por plataforma. */
+export const storeIntegrations = pgTable("store_integrations", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  provider: text("provider").notNull(),
+  /** El id de la tienda en la plataforma. Así se resuelve un webhook, que no trae sesión. */
+  externalStoreId: text("external_store_id").notNull(),
+  /** Sellados con `sealSecret` (src/lib/crypto/secret-box.ts), AAD `${storeId}:${provider}.*`. */
+  accessTokenSealed: text("access_token_sealed"),
+  refreshTokenSealed: text("refresh_token_sealed"),
+  tokenExpiresAt: timestamp("token_expires_at"),
+  activa: boolean("activa").notNull().default(true),
+  /**
+   * Unidades que se reservan para el local: a la plataforma se le publica
+   * `stock − colchón`. Absorbe la venta que entra acá mientras la plataforma
+   * todavía no se enteró.
+   */
+  colchon: integer("colchon").notNull().default(0),
+  ultimaSincronizacion: timestamp("ultima_sincronizacion"),
+  ultimoError: text("ultimo_error"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("store_integrations_store_provider_idx").on(t.storeId, t.provider),
+  uniqueIndex("store_integrations_provider_external_idx").on(t.provider, t.externalStoreId),
+  check("store_integrations_provider_valido", sql`${t.provider} in ('tiendanube', 'mercadolibre')`),
+  check("store_integrations_colchon_no_negativo", sql`${t.colchon} >= 0`),
+]);
+
+/**
+ * Una variante de acá publicada en una plataforma. Puede haber más de una por
+ * variante y plataforma (MercadoLibre suele tener la misma cosa en una
+ * publicación clásica y en una premium): todas reciben el mismo stock.
+ */
+export const variantExternalLinks = pgTable("variant_external_links", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  variantId: integer("variant_id").notNull().references(() => productVariants.id),
+  provider: text("provider").notNull(),
+  externalProductId: text("external_product_id").notNull(),
+  /** Null cuando la publicación no tiene variantes en la plataforma. */
+  externalVariantId: text("external_variant_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  // Lo que se consulta en cada movimiento de stock: tiene que ser barato.
+  index("variant_external_links_store_variant_idx").on(t.storeId, t.variantId),
+  // Una publicación externa apunta a UNA variante de acá: si apuntara a dos,
+  // cada una le empujaría su stock y la plataforma mostraría el último.
+  uniqueIndex("variant_external_links_externo_idx")
+    .on(t.storeId, t.provider, t.externalProductId, sql`coalesce(${t.externalVariantId}, '')`),
+  check("variant_external_links_provider_valido", sql`${t.provider} in ('tiendanube', 'mercadolibre')`),
+]);
+
+/**
+ * Órdenes de otra plataforma ya descontadas acá. Es la idempotencia: las
+ * plataformas reenvían la misma notificación varias veces, y cada reenvío
+ * descontaría el stock de nuevo.
+ */
+export const externalOrders = pgTable("external_orders", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  provider: text("provider").notNull(),
+  externalOrderId: text("external_order_id").notNull(),
+  /** aplicada | cancelada. Una cancelada ya devolvió su stock. */
+  estado: text("estado").notNull().default("aplicada"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  canceladaAt: timestamp("cancelada_at"),
+}, (t) => [
+  uniqueIndex("external_orders_unica_idx").on(t.storeId, t.provider, t.externalOrderId),
+  check("external_orders_estado_valido", sql`${t.estado} in ('aplicada', 'cancelada')`),
+]);
+
+/**
+ * Variantes cuyo stock cambió y todavía no se empujó a una plataforma. Se
+ * escribe en la MISMA transacción que el movimiento de stock, así que no hay
+ * forma de mover stock sin dejar el pendiente. Una fila por variante y
+ * plataforma: diez ventas seguidas de lo mismo son un solo empuje.
+ */
+export const stockSyncPendiente = pgTable("stock_sync_pendiente", {
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  variantId: integer("variant_id").notNull().references(() => productVariants.id),
+  provider: text("provider").notNull(),
+  marcadoEn: timestamp("marcado_en").notNull().defaultNow(),
+  /**
+   * Sube en cada cambio. El empuje solo borra la fila si sigue en la versión
+   * que leyó: una venta que entra durante el empuje deja la suya. Contador y
+   * no `marcado_en` porque Postgres guarda microsegundos y un `Date` de JS no,
+   * así que comparar fechas por igualdad no coincidiría nunca.
+   */
+  version: integer("version").notNull().default(1),
+  intentos: integer("intentos").notNull().default(0),
+  ultimoError: text("ultimo_error"),
+  proximoIntento: timestamp("proximo_intento"),
+}, (t) => [
+  primaryKey({ columns: [t.storeId, t.variantId, t.provider] }),
+]);
 
 // Salidas de efectivo de una caja: gastos (empleado) y egresos (dueño).
 export const cashMovements = pgTable("cash_movements", {
@@ -1087,7 +1206,9 @@ export const notifications = pgTable("notifications", {
   stockAtCreate: integer("stock_at_create"),
   note: text("note"),
   status: text("status").notNull().default("open"), // open | resolved
-  createdBy: text("created_by").notNull().references(() => user.id),
+  // Null en los avisos de la sincronización con otras plataformas: no los
+  // levantó un usuario de esta app.
+  createdBy: text("created_by").references(() => user.id),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   resolvedBy: text("resolved_by").references(() => user.id),
   resolvedAt: timestamp("resolved_at"),

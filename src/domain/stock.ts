@@ -1,16 +1,24 @@
 import { eq, sql } from "drizzle-orm";
 import { productVariants, stockMovements } from "@/db/schema";
+import { marcarParaSincronizar } from "@/domain/sync-pendiente";
 
 type Tx = Parameters<Parameters<import("@/db").Db["transaction"]>[0]>[0] | any;
 
 export type StockMovementInput = {
   variantId: number;
   storeId: number; // guardia de tienda: no permite mover stock de otra tienda
-  type: "venta" | "reposicion" | "ajuste" | "anulacion";
+  type: "venta" | "reposicion" | "ajuste" | "anulacion" | "venta_externa";
   quantity: number; // con signo
-  userId: string;
+  /**
+   * Quién movió la mercadería. Null SOLO para lo que viene de otra plataforma
+   * (ver src/domain/sync-stock.ts), y entonces `externalRef` es obligatorio:
+   * el libro tiene que poder decir siempre de dónde salió cada movimiento.
+   */
+  userId: string | null;
   saleId?: number;
   reason?: string;
+  /** "tiendanube:123456": la orden externa que originó el movimiento. */
+  externalRef?: string;
   /**
    * Deja que el stock quede negativo. SOLO para el replay de ventas hechas sin
    * conexión (src/domain/sales-replay.ts): esa mercadería ya salió del local y
@@ -26,6 +34,7 @@ export type StockMovementInput = {
 
 /** Devuelve el stock resultante de la variante. */
 export async function applyStockMovement(tx: Tx, input: StockMovementInput): Promise<number> {
+  if (input.userId == null && !input.externalRef) throw new Error("MOVIMIENTO_SIN_ORIGEN");
   // UPDATE condicional: solo aplica si el stock resultante es >= 0 Y la variante
   // pertenece a la tienda. Atómico frente a concurrencia (no sobrevende) y
   // defensa contra tocar stock de otra tienda por id.
@@ -53,7 +62,13 @@ export async function applyStockMovement(tx: Tx, input: StockMovementInput): Pro
     userId: input.userId,
     saleId: input.saleId,
     reason: input.reason,
+    externalRef: input.externalRef,
   });
+
+  // El pendiente para las plataformas va en la misma transacción que el
+  // movimiento: si esto vuelve atrás, no queda un empuje de un stock que no
+  // existió.
+  await marcarParaSincronizar(tx, input.storeId, [input.variantId]);
 
   return updated[0].stock;
 }

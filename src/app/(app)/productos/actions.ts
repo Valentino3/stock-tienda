@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { products, productVariants } from "@/db/schema";
 import { requireStore, requireStoreOwner } from "@/lib/session";
+import { marcarParaSincronizar } from "@/domain/sync-pendiente";
 import { applyStockMovement } from "@/domain/stock";
 import { crearProducto, crearVariante, renombrarProducto } from "@/domain/products";
 import { createLowStockNotification } from "@/domain/notifications";
@@ -235,16 +236,27 @@ export async function renameProduct(productId: number, name: string) {
 
 export async function toggleProductActive(productId: number, active: boolean) {
   const { storeId } = await requireStoreOwner();
-  await db.update(products).set({ active })
-    .where(and(eq(products.id, productId), eq(products.storeId, storeId)));
+  await db.transaction(async (tx) => {
+    await tx.update(products).set({ active })
+      .where(and(eq(products.id, productId), eq(products.storeId, storeId)));
+    // Un producto desactivado se publica en 0 en las otras plataformas: si
+    // acá no se vende, allá tampoco. Y al reactivarlo vuelve su stock.
+    const variantes = await tx.select({ id: productVariants.id }).from(productVariants)
+      .where(and(eq(productVariants.productId, productId), eq(productVariants.storeId, storeId)));
+    await marcarParaSincronizar(tx, storeId, variantes.map((v) => v.id));
+  });
   revalidatePath("/productos");
   return { ok: true };
 }
 
 export async function toggleVariantActive(variantId: number, active: boolean) {
   const { storeId } = await requireStoreOwner();
-  await db.update(productVariants).set({ active })
-    .where(and(eq(productVariants.id, variantId), eq(productVariants.storeId, storeId)));
+  await db.transaction(async (tx) => {
+    await tx.update(productVariants).set({ active })
+      .where(and(eq(productVariants.id, variantId), eq(productVariants.storeId, storeId)));
+    // Ver toggleProductActive: desactivada se publica en 0.
+    await marcarParaSincronizar(tx, storeId, [variantId]);
+  });
   revalidatePath("/productos");
   return { ok: true };
 }

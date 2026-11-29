@@ -57,8 +57,9 @@ export async function createSyncNotification(
   db: any,
   input: {
     storeId: number;
-    userId: string;
-    type: "stock_negativo" | "venta_post_cierre" | "precio_distinto";
+    /** Null: aviso de la sincronización con otra plataforma, no de un usuario. */
+    userId: string | null;
+    type: "stock_negativo" | "venta_post_cierre" | "precio_distinto" | "sync_externa";
     message: string;
     label: string; // se guarda en product_name, que es NOT NULL
     variantId?: number | null;
@@ -85,7 +86,9 @@ export async function listNotifications(db: any, storeId: number, opts: { status
   return db
     .select({ notification: notifications, createdByName: user.name })
     .from(notifications)
-    .innerJoin(user, eq(notifications.createdBy, user.id))
+    // leftJoin: los avisos de la sincronización con otras plataformas no
+    // tienen usuario, y con innerJoin desaparecerían de la lista.
+    .leftJoin(user, eq(notifications.createdBy, user.id))
     .where(and(...conditions))
     .orderBy(desc(notifications.createdAt));
 }
