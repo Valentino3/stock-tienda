@@ -38,7 +38,11 @@ export async function applyStockMovement(tx: Tx, input: StockMovementInput): Pro
   // UPDATE condicional: solo aplica si el stock resultante es >= 0 Y la variante
   // pertenece a la tienda. Atómico frente a concurrencia (no sobrevende) y
   // defensa contra tocar stock de otra tienda por id.
-  const guardaDeStock = input.permitirNegativo
+  // La guarda solo frena lo que RESTA. Un movimiento que suma (reposición,
+  // anulación, ajuste hacia arriba) siempre entra: con el stock en negativo
+  // —una venta offline o de otra plataforma que se vendió sin stock—, rechazar
+  // la reposición dejaba al dueño sin forma de corregirlo.
+  const guardaDeStock = input.permitirNegativo || input.quantity >= 0
     ? sql``
     : sql` AND ${productVariants.stock} + ${input.quantity} >= 0`;
 
@@ -52,7 +56,7 @@ export async function applyStockMovement(tx: Tx, input: StockMovementInput): Pro
     // Sin la guarda de stock, cero filas solo puede significar que la variante
     // no existe o es de otra tienda: decirlo así evita un mensaje de "stock
     // insuficiente" que mandaría a mirar el lugar equivocado.
-    throw new Error(input.permitirNegativo ? "VARIANT_NOT_FOUND" : "INSUFFICIENT_STOCK");
+    throw new Error(input.permitirNegativo || input.quantity >= 0 ? "VARIANT_NOT_FOUND" : "INSUFFICIENT_STOCK");
   }
 
   await tx.insert(stockMovements).values({

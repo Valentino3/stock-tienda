@@ -227,6 +227,16 @@ describe("ventas de la plataforma", () => {
     expect(await db.select().from(notifications).where(eq(notifications.type, "stock_negativo"))).toHaveLength(1);
   });
 
+  it("con el stock en negativo, reponer igual entra (lo encontró la propiedad de abajo)", async () => {
+    await venta("1007", 12);
+    expect(await stockActual()).toBe(-2);
+    await applyStockMovement(db, { variantId: vId, storeId: store, type: "reposicion", quantity: 1, userId: "u1" });
+    expect(await stockActual()).toBe(-1);
+    // Restar sigue frenado por la guarda.
+    await expect(applyStockMovement(db, { variantId: vId, storeId: store, type: "ajuste", quantity: -1, userId: "u1" }))
+      .rejects.toThrow("INSUFFICIENT_STOCK");
+  });
+
   it("la cancelación devuelve exactamente lo descontado, una sola vez", async () => {
     await venta("1005", 3);
     const r = await revertirVentaExterna(db, { storeId: store, provider: "tiendanube", externalOrderId: "1005" });
@@ -414,6 +424,6 @@ describe("propiedad: después de empujar, la plataforma tiene el stock de acá",
       expect(await db.select().from(stockSyncPendiente).where(and(
         eq(stockSyncPendiente.storeId, store), eq(stockSyncPendiente.variantId, vId),
       ))).toEqual([]);
-    }), { numRuns: 30 });
+    }), { numRuns: 60 });
   });
 });
