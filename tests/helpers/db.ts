@@ -3,11 +3,36 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
 import { and, eq, isNull } from "drizzle-orm";
 import fs from "node:fs";
-import { inject } from "vitest";
+import { afterAll, afterEach, beforeEach, inject } from "vitest";
 import * as schema from "@/db/schema";
 import { aplicarMigraciones } from "./migraciones";
 
 let plantilla: Blob | undefined;
+
+/*
+ * Cada PGlite pesa ~40 MB de datos más su heap WASM, y nadie las cerraba. Con
+ * las bases saliendo del volcado diez veces más rápido, el GC no llegaba: la
+ * suite pasó los 25 GB y el runner de CI la mataba a mitad de los tests.
+ *
+ * Se cierran solas: la creada durante un test (beforeEach o el cuerpo) al
+ * terminar ese test; la creada en un beforeAll, al terminar el archivo. Los
+ * hooks se registran al importar este módulo, antes que los del archivo, así
+ * que el beforeEach de acá corre primero y el afterEach de acá, último.
+ */
+let delTest: PGlite[] | null = null;
+const delArchivo: PGlite[] = [];
+
+beforeEach(() => {
+  delTest = [];
+});
+afterEach(async () => {
+  const abiertas = delTest ?? [];
+  delTest = null;
+  await Promise.all(abiertas.map((c) => c.close()));
+});
+afterAll(async () => {
+  await Promise.all(delArchivo.splice(0).map((c) => c.close()));
+});
 
 /**
  * Base nueva por llamada, con TODAS las migraciones de drizzle/ aplicadas.
@@ -23,6 +48,7 @@ export async function createTestDb() {
   const client = plantilla
     ? new PGlite({ extensions: { pg_trgm }, loadDataDir: plantilla })
     : new PGlite({ extensions: { pg_trgm } });
+  (delTest ?? delArchivo).push(client);
   if (!plantilla) await aplicarMigraciones(client);
   return drizzle(client, { schema });
 }
