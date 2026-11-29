@@ -365,9 +365,43 @@ export const storePricingConfig = pgTable("store_pricing_config", {
    * los precios viejos y hay que avisarlo.
    */
   pricesUpdatedAt: timestamp("prices_updated_at"),
+  /**
+   * De dónde sale la cotización base: 'manual' (`usd_rate`, la carga el dueño)
+   * o 'blue' | 'oficial' (la tabla `cotizaciones`, que se refresca sola).
+   * Default 'manual': una tienda que no toca nada sigue como antes.
+   */
+  usdFuente: text("usd_fuente").notNull().default("manual"),
+  /**
+   * Pesos que se suman a la base: "blue + $15". Va en pesos y no en porcentaje
+   * porque así lo dice el dueño. Default 0 = la efectiva es la base.
+   */
+  usdRecargo: numeric("usd_recargo", { precision: 12, scale: 2, mode: "number" }).notNull().default(0),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => [
+  check("store_pricing_config_usd_fuente_valida", sql`${t.usdFuente} in ('manual', 'blue', 'oficial')`),
+  check("store_pricing_config_usd_recargo_no_negativo", sql`${t.usdRecargo} >= 0`),
+]);
+
+/**
+ * Última cotización bajada de dolarapi.com, una fila por fuente.
+ *
+ * Global y no por tienda: el blue es el mismo para todos. Se refresca cuando
+ * alguien la pide y el dato tiene más de 30 minutos (ver
+ * `src/domain/cotizacion.ts`); no hay cron.
+ */
+export const cotizaciones = pgTable("cotizaciones", {
+  /** 'blue' | 'oficial'. */
+  fuente: text("fuente").primaryKey(),
+  compra: numeric("compra", { precision: 12, scale: 2, mode: "number" }),
+  /** La que se usa: el precio al que el mercado te vende el dólar. */
+  venta: numeric("venta", { precision: 12, scale: 2, mode: "number" }).notNull(),
+  /** Cuándo la bajamos nosotros, no la fecha que informa la API. */
+  obtenidaEn: timestamp("obtenida_en").notNull(),
+}, (t) => [
+  check("cotizaciones_fuente_valida", sql`${t.fuente} in ('blue', 'oficial')`),
+  check("cotizaciones_venta_positiva", sql`${t.venta} > 0`),
+]);
 
 /**
  * Una fila del plan de recálculo: qué se toca y con qué valores.
@@ -1350,6 +1384,7 @@ export type PagoProveedor = typeof pagosProveedor.$inferSelect;
 export type Commission = typeof commissions.$inferSelect;
 export type StoreFiscalConfig = typeof storeFiscalConfig.$inferSelect;
 export type StorePricingConfig = typeof storePricingConfig.$inferSelect;
+export type Cotizacion = typeof cotizaciones.$inferSelect;
 export type PriceRecalcBatch = typeof priceRecalcBatches.$inferSelect;
 export type ArcaCredentials = typeof arcaCredentials.$inferSelect;
 export type ArcaAccessTicket = typeof arcaAccessTickets.$inferSelect;

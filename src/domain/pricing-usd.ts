@@ -107,3 +107,46 @@ export function usdEfectivo(
 ): number | null {
   return variante.priceUsd != null ? variante.priceUsd : producto.basePriceUsd;
 }
+
+// ---- cotización: fuente y recargo (ver src/domain/cotizacion.ts) ----
+
+export const FUENTES_USD = ["manual", "blue", "oficial"] as const;
+/** Si la efectiva se movió más que esto desde el último recálculo, se avisa. */
+export const UMBRAL_AVISO_RECALCULO = 0.05;
+export type FuenteUsd = (typeof FUENTES_USD)[number];
+export type FuenteAutomatica = Exclude<FuenteUsd, "manual">;
+
+export function esFuenteValida(x: unknown): x is FuenteUsd {
+  return typeof x === "string" && (FUENTES_USD as readonly string[]).includes(x);
+}
+
+export const esFuenteAutomatica = (f: FuenteUsd): f is FuenteAutomatica => f !== "manual";
+
+/** numeric(12,2) no negativo. */
+export function esRecargoValido(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 && n < 10_000_000_000;
+}
+
+/**
+ * base + recargo, en centavos enteros.
+ *
+ * `1480.1 + 15.2` en coma flotante da 1495.3000000000002; sumar centavos no.
+ * Es plata que después multiplica todo el catálogo: el error no se queda en el
+ * decimal diecisiete.
+ */
+export function cotizacionEfectiva(base: number, recargo: number): number {
+  return (Math.round(base * 100) + Math.round(recargo * 100)) / 100;
+}
+
+/**
+ * Cuánto se movió la cotización desde la que se usó en el último recálculo,
+ * como fracción (0.05 = 5%). null si no hay con qué comparar.
+ */
+export function variacionDesdeRecalculo(efectiva: number | null, delUltimoRecalculo: number | null): number | null {
+  if (efectiva == null || delUltimoRecalculo == null || !(delUltimoRecalculo > 0)) return null;
+  return efectiva / delUltimoRecalculo - 1;
+}
+
+export function hayQueAvisarRecalculo(variacion: number | null): boolean {
+  return variacion != null && Math.abs(variacion) > UMBRAL_AVISO_RECALCULO;
+}

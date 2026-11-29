@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { storePricingConfig, type StorePricingConfig } from "@/db/schema";
 import {
   REGLA_POR_DEFECTO, esCotizacionValida, esModoValido, esPasoValido, esPorcentajeValido,
+  esFuenteValida, esRecargoValido,
   type ReglaRedondeo,
 } from "@/domain/pricing-usd";
 
@@ -32,6 +33,10 @@ export type SavePricingConfigInput = {
   roundingStep?: number;
   cashPct?: number | null;
   wholesalePct?: number | null;
+  /** 'manual' | 'blue' | 'oficial'. Omitido = el que ya tenía. */
+  usdFuente?: string;
+  /** Pesos sobre la base. Omitido = el que ya tenía. */
+  usdRecargo?: number;
 };
 
 export async function savePricingConfig(db: any, input: SavePricingConfigInput): Promise<void> {
@@ -43,6 +48,8 @@ export async function savePricingConfig(db: any, input: SavePricingConfigInput):
   for (const pct of [input.cashPct, input.wholesalePct]) {
     if (pct != null && !esPorcentajeValido(pct)) throw new Error("INVALID_PCT");
   }
+  if (input.usdFuente !== undefined && !esFuenteValida(input.usdFuente)) throw new Error("INVALID_USD_SOURCE");
+  if (input.usdRecargo !== undefined && !esRecargoValido(input.usdRecargo)) throw new Error("INVALID_USD_SURCHARGE");
 
   const previa = await getPricingConfig(db, input.storeId);
   // La autoría solo se toca si la cotización realmente cambió: guardar los
@@ -59,6 +66,8 @@ export async function savePricingConfig(db: any, input: SavePricingConfigInput):
     // vale lo mismo que el precio de venta) y es distinto de "no configurada".
     cashPct: input.cashPct ?? null,
     wholesalePct: input.wholesalePct ?? null,
+    usdFuente: input.usdFuente ?? previa?.usdFuente ?? "manual",
+    usdRecargo: input.usdRecargo ?? previa?.usdRecargo ?? 0,
     updatedAt: new Date(),
   };
 
