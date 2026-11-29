@@ -1,23 +1,30 @@
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import fs from "node:fs";
-import path from "node:path";
+import { inject } from "vitest";
 import * as schema from "@/db/schema";
+import { aplicarMigraciones } from "./migraciones";
 
+let plantilla: Blob | undefined;
+
+/**
+ * Base nueva por llamada, con TODAS las migraciones de drizzle/ aplicadas.
+ *
+ * Arranca del volcado que arma `plantilla-db.ts` (globalSetup) en vez de
+ * replayar las migraciones cada vez. Sin globalSetup (otro runner, otra
+ * config) cae al replay de siempre: más lento, mismo resultado.
+ */
 export async function createTestDb() {
-  const client = new PGlite({ extensions: { pg_trgm } });
-  const db = drizzle(client, { schema });
-  const dir = path.resolve(__dirname, "../../drizzle");
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-  for (const file of files) {
-    const raw = fs.readFileSync(path.join(dir, file), "utf8");
-    for (const stmt of raw.split("--> statement-breakpoint")) {
-      if (stmt.trim()) await db.execute(sql.raw(stmt));
-    }
-  }
-  return db;
+  const archivo = inject("plantillaDb");
+  if (archivo && !plantilla) plantilla = new Blob([fs.readFileSync(archivo)]);
+
+  const client = plantilla
+    ? new PGlite({ extensions: { pg_trgm }, loadDataDir: plantilla })
+    : new PGlite({ extensions: { pg_trgm } });
+  if (!plantilla) await aplicarMigraciones(client);
+  return drizzle(client, { schema });
 }
 
 export async function seedTestStore(
