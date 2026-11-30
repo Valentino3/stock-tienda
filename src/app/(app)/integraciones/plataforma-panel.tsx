@@ -19,11 +19,15 @@ import {
 } from "./actions";
 
 /**
- * Vincular → confirmar, como el recálculo de precios: vincular hace que
- * Tienda Nube pase a mostrar el stock de acá, y si un SKU cruzó mal, allá se
+ * Vincular → confirmar, como el recálculo de precios: vincular hace que la
+ * plataforma pase a mostrar el stock de acá, y si un SKU cruzó mal, allá se
  * publica el stock de otra cosa. La lista con los dos números es la defensa.
+ *
+ * El mismo panel para las dos plataformas: cambia el nombre, no el flujo.
  */
-export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinculadas: number }) {
+export function PlataformaPanel({ provider, nombre, colchon, vinculadas }: {
+  provider: "tiendanube" | "mercadolibre"; nombre: string; colchon: number; vinculadas: number;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [propuesta, setPropuesta] = useState<PropuestaVinculos | null>(null);
@@ -33,7 +37,7 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
 
   function buscar() {
     correr(async () => {
-      const res = await buscarCoincidencias();
+      const res = await buscarCoincidencias(provider);
       if ("error" in res) { toast.error(res.error); return; }
       setPropuesta(res.propuesta);
     });
@@ -41,9 +45,9 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
 
   function vincular() {
     correr(async () => {
-      const res = await vincularCoincidencias();
+      const res = await vincularCoincidencias(provider);
       if ("error" in res) { toast.error(res.error); return; }
-      toast.success(`${res.vinculadas} variante(s) vinculadas. Tienda Nube ya recibe el stock de acá.`);
+      toast.success(`${res.vinculadas} variante(s) vinculadas. ${nombre} ya recibe el stock de acá.`);
       setPropuesta(null);
       router.refresh();
     });
@@ -52,7 +56,7 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
   function guardar(e: React.FormEvent) {
     e.preventDefault();
     correr(async () => {
-      const res = await guardarColchonAction(Number(colchonTxt));
+      const res = await guardarColchonAction(provider, Number(colchonTxt));
       if ("error" in res) { toast.error(res.error); return; }
       toast.success("Colchón guardado.");
       router.refresh();
@@ -61,19 +65,19 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
 
   function sincronizar() {
     correr(async () => {
-      const res = await sincronizarAhora();
+      const res = await sincronizarAhora(provider);
       if ("error" in res) { toast.error(res.error); return; }
       if (res.fallidas > 0) toast.warning(`${res.empujadas} actualizadas, ${res.fallidas} con error (se reintentan).`);
-      else toast.success(`${res.empujadas} variante(s) actualizadas en Tienda Nube.`);
+      else toast.success(`${res.empujadas} variante(s) actualizadas en ${nombre}.`);
       router.refresh();
     });
   }
 
   function cortar() {
     correr(async () => {
-      const res = await desconectar();
+      const res = await desconectar(provider);
       if ("error" in res) { toast.error(res.error); return; }
-      toast.success("Tienda Nube desconectada.");
+      toast.success(`${nombre} desconectada.`);
       router.refresh();
     });
   }
@@ -83,15 +87,15 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
       <Section label="Vincular productos">
         <Panel className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Se cruzan por SKU: cada variante de Tienda Nube con la de acá que tenga el mismo SKU.
-            Al vincular, Tienda Nube pasa a mostrar el stock de acá.
+            Se cruzan por SKU: cada variante de {nombre} con la de acá que tenga el mismo SKU.
+            Al vincular, {nombre} pasa a mostrar el stock de acá.
           </p>
           {!propuesta ? (
             <Button onClick={buscar} disabled={pending}>
               {pending ? "Buscando…" : "Buscar coincidencias"}
             </Button>
           ) : (
-            <Propuesta propuesta={propuesta} pending={pending} onVincular={vincular} onCancelar={() => setPropuesta(null)} />
+            <Propuesta nombre={nombre} propuesta={propuesta} pending={pending} onVincular={vincular} onCancelar={() => setPropuesta(null)} />
           )}
         </Panel>
       </Section>
@@ -100,14 +104,14 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
         <Panel>
           <form onSubmit={guardar} className="flex flex-wrap items-end gap-3">
             <div className="space-y-1.5">
-              <Label htmlFor="colchon">Unidades que se guardan para el local</Label>
-              <Input id="colchon" type="number" min={0} max={1000} step={1} inputMode="numeric"
+              <Label htmlFor={`colchon-${provider}`}>Unidades que se guardan para el local</Label>
+              <Input id={`colchon-${provider}`} type="number" min={0} max={1000} step={1} inputMode="numeric"
                 className="w-32" value={colchonTxt} onChange={(e) => setColchonTxt(e.target.value)} />
             </div>
             <Button type="submit" variant="outline" disabled={pending}>Guardar</Button>
             <p className="basis-full text-sm text-muted-foreground">
-              A Tienda Nube se le publica el stock menos este número. Con 1, si quedan 3 acá, allá
-              figuran 2: cubre la venta que entra en el mostrador justo antes de que Tienda Nube se entere.
+              A {nombre} se le publica el stock menos este número. Con 1, si quedan 3 acá, allá
+              figuran 2: cubre la venta que entra en el mostrador justo antes de que {nombre} se entere.
             </p>
           </form>
         </Panel>
@@ -123,9 +127,9 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
           </AlertDialogTrigger>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>¿Desconectar Tienda Nube?</AlertDialogTitle>
+              <AlertDialogTitle>¿Desconectar {nombre}?</AlertDialogTitle>
               <AlertDialogDescription>
-                Tienda Nube deja de recibir el stock de acá y sus ventas dejan de descontarse acá.
+                {nombre} deja de recibir el stock de acá y sus ventas dejan de descontarse acá.
                 Allá el stock queda como está. Los vínculos se guardan por si volvés a conectar.
               </AlertDialogDescription>
             </AlertDialogHeader>
@@ -140,8 +144,8 @@ export function TiendaNubePanel({ colchon, vinculadas }: { colchon: number; vinc
   );
 }
 
-function Propuesta({ propuesta, pending, onVincular, onCancelar }: {
-  propuesta: PropuestaVinculos; pending: boolean; onVincular: () => void; onCancelar: () => void;
+function Propuesta({ nombre, propuesta, pending, onVincular, onCancelar }: {
+  nombre: string; propuesta: PropuestaVinculos; pending: boolean; onVincular: () => void; onCancelar: () => void;
 }) {
   const { nuevas, yaVinculadas, sinSku, sinCoincidencia, skuRepetido } = propuesta;
   const sueltas = sinSku.length + sinCoincidencia.length + skuRepetido.length;
@@ -156,7 +160,7 @@ function Propuesta({ propuesta, pending, onVincular, onCancelar }: {
           <p className="text-sm">
             <strong>{nuevas.length}</strong> coinciden por SKU
             {yaVinculadas > 0 ? `, ${yaVinculadas} ya estaban vinculadas` : ""}. Al vincular, el stock de
-            Tienda Nube pasa a ser el de acá.
+            {nombre} pasa a ser el de acá.
           </p>
           <div className="max-h-96 overflow-auto rounded-lg border">
             <Table>
@@ -164,7 +168,7 @@ function Propuesta({ propuesta, pending, onVincular, onCancelar }: {
                 <TableRow>
                   <TableHead>SKU</TableHead>
                   <TableHead>Acá</TableHead>
-                  <TableHead>En Tienda Nube</TableHead>
+                  <TableHead>En {nombre}</TableHead>
                   <TableHead className="text-right">Stock acá</TableHead>
                   <TableHead className="text-right">Stock allá</TableHead>
                 </TableRow>
@@ -188,7 +192,7 @@ function Propuesta({ propuesta, pending, onVincular, onCancelar }: {
       )}
       {sueltas > 0 && (
         <Notice tone="warn">
-          Quedan sin vincular {sueltas} de Tienda Nube
+          Quedan sin vincular {sueltas} de {nombre}
           {sinSku.length > 0 ? ` · ${sinSku.length} sin SKU` : ""}
           {sinCoincidencia.length > 0 ? ` · ${sinCoincidencia.length} con un SKU que acá no existe` : ""}
           {skuRepetido.length > 0 ? ` · ${skuRepetido.length} con SKU repetido allá` : ""}.

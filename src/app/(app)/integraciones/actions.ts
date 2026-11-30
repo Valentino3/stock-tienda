@@ -3,11 +3,11 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import { requireStoreOwner } from "@/lib/session";
 import {
-  confirmarVinculos, desconectarIntegracion, guardarColchon, integracionDe, marcarTodoLoVinculado,
-  proponerVinculos, tokenDe, type PropuestaVinculos,
+  confirmarVinculos, desconectarIntegracion, guardarColchon, marcarTodoLoVinculado, proponerVinculos,
+  type PropuestaVinculos,
 } from "@/domain/integraciones";
-import { ClienteTiendaNube, configTiendaNube } from "@/lib/tiendanube/api";
-import { sincronizarTienda } from "@/lib/integraciones/sincronizar";
+import { esProveedor, type Proveedor } from "@/domain/sync-stock";
+import { conexion, sincronizarPlataforma } from "@/lib/integraciones/sincronizar";
 
 /**
  * Todo `requireStoreOwner`: conectar el stock del local a otra plataforma es
@@ -16,36 +16,42 @@ import { sincronizarTienda } from "@/lib/integraciones/sincronizar";
 
 const MENSAJES: Record<string, string> = {
   COLCHON_INVALIDO: "El colchón tiene que ser un número entero entre 0 y 1000.",
-  INTEGRACION_NO_ENCONTRADA: "Tienda Nube no está conectada.",
-  NO_CONECTADA: "Tienda Nube no está conectada.",
-  SIN_CONFIG: "Falta configurar la app de Tienda Nube en el servidor.",
+  INTEGRACION_NO_ENCONTRADA: "La plataforma no está conectada.",
+  NO_CONECTADA: "La plataforma no está conectada, o falta configurarla en el servidor.",
+  PROVEEDOR_INVALIDO: "Plataforma inválida.",
   VARIANT_NOT_FOUND: "Alguna variante ya no existe. Volvé a buscar coincidencias.",
+  TOKEN_VENCIDO: "La conexión venció. Desconectá y volvé a conectar la cuenta.",
 };
 
 function traducir(err: unknown) {
   const clave = err instanceof Error ? err.message : "";
   if (MENSAJES[clave]) return { error: MENSAJES[clave] };
-  if (err instanceof Error && err.name === "ErrorTiendaNube") return { error: err.message };
+  if (err instanceof Error && (err.name === "ErrorTiendaNube" || err.name === "ErrorMercadoLibre")) {
+    return { error: err.message };
+  }
   console.error("[integraciones]", err);
   return { error: "No se pudo completar la operación." };
 }
 
-async function cliente(storeId: number) {
-  const cfg = configTiendaNube();
-  if (!cfg) throw new Error("SIN_CONFIG");
-  const integracion = await integracionDe(db, storeId, "tiendanube");
-  const token = integracion ? tokenDe(integracion) : null;
-  if (!integracion || !token) throw new Error("NO_CONECTADA");
-  return new ClienteTiendaNube(cfg, integracion.externalStoreId, token);
+function validar(provider: string): Proveedor {
+  if (!esProveedor(provider)) throw new Error("PROVEEDOR_INVALIDO");
+  return provider;
+}
+
+async function conectada(storeId: number, provider: Proveedor) {
+  const c = await conexion(db, storeId, provider);
+  if (!c) throw new Error("NO_CONECTADA");
+  return c;
 }
 
 /** Vista previa: cruza por SKU sin escribir nada. */
-export async function buscarCoincidencias():
+export async function buscarCoincidencias(proveedor: string):
   Promise<{ ok: true; propuesta: PropuestaVinculos } | { error: string }> {
   const { storeId } = await requireStoreOwner();
   try {
-    const publicaciones = await (await cliente(storeId)).listarPublicaciones();
-    const propuesta = await proponerVinculos(db, { storeId, provider: "tiendanube", publicaciones });
+    const provider = validar(proveedor);
+    const publicaciones = await (await conectada(storeId, provider)).listarPublicaciones();
+    const propuesta = await proponerVinculos(db, { storeId, provider, publicaciones });
     return { ok: true as const, propuesta };
   } catch (err) {
     return traducir(err);
@@ -53,20 +59,21 @@ export async function buscarCoincidencias():
 }
 
 /**
- * Vincula lo que coincide. Vuelve a leer Tienda Nube y a cruzar en vez de
+ * Vincula lo que coincide. Vuelve a leer la plataforma y a cruzar en vez de
  * confiar en la lista que tiene el navegador: entre la vista previa y el
  * confirmar pudieron cambiar SKUs de los dos lados.
  */
-export async function vincularCoincidencias(): Promise<{ ok: true; vinculadas: number } | { error: string }> {
+export async function vincularCoincidencias(proveedor: string):
+  Promise<{ ok: true; vinculadas: number } | { error: string }> {
   const { storeId } = await requireStoreOwner();
   try {
-    const publicaciones = await (await cliente(storeId)).listarPublicaciones();
-    const { nuevas } = await proponerVinculos(db, { storeId, provider: "tiendanube", publicaciones });
+    const provider = validar(proveedor);
+    const publicaciones = await (await conectada(storeId, provider)).listarPublicaciones();
+    const { nuevas } = await proponerVinculos(db, { storeId, provider, publicaciones });
     const { vinculadas } = await confirmarVinculos(db, {
-      storeId, provider: "tiendanube",
-      vinculos: nuevas.map((n) => ({ variantId: n.variantId, ...n.publicacion })),
+      storeId, provider, vinculos: nuevas.map((n) => ({ variantId: n.variantId, ...n.publicacion })),
     });
-    await sincronizarTienda(db, storeId);
+    await sincronizarPlataforma(db, storeId, provider);
     revalidatePath("/integraciones");
     return { ok: true as const, vinculadas };
   } catch (err) {
@@ -74,11 +81,12 @@ export async function vincularCoincidencias(): Promise<{ ok: true; vinculadas: n
   }
 }
 
-export async function guardarColchonAction(colchon: number) {
+export async function guardarColchonAction(proveedor: string, colchon: number) {
   const { storeId } = await requireStoreOwner();
   try {
-    await guardarColchon(db, storeId, "tiendanube", colchon);
-    await sincronizarTienda(db, storeId);
+    const provider = validar(proveedor);
+    await guardarColchon(db, storeId, provider, colchon);
+    await sincronizarPlataforma(db, storeId, provider);
   } catch (err) {
     return traducir(err);
   }
@@ -87,11 +95,12 @@ export async function guardarColchonAction(colchon: number) {
 }
 
 /** "Sincronizar ahora": re-empuja todo lo vinculado y procesa lo pendiente. */
-export async function sincronizarAhora() {
+export async function sincronizarAhora(proveedor: string) {
   const { storeId } = await requireStoreOwner();
   try {
-    await db.transaction((tx: any) => marcarTodoLoVinculado(tx, storeId, "tiendanube"));
-    const r = await sincronizarTienda(db, storeId);
+    const provider = validar(proveedor);
+    await db.transaction((tx: any) => marcarTodoLoVinculado(tx, storeId, provider));
+    const r = await sincronizarPlataforma(db, storeId, provider);
     if (!r) return { error: MENSAJES.NO_CONECTADA };
     revalidatePath("/integraciones");
     return { ok: true as const, empujadas: r.empuje.empujadas, fallidas: r.empuje.fallidas };
@@ -100,10 +109,10 @@ export async function sincronizarAhora() {
   }
 }
 
-export async function desconectar() {
+export async function desconectar(proveedor: string) {
   const { storeId } = await requireStoreOwner();
   try {
-    await desconectarIntegracion(db, storeId, "tiendanube");
+    await desconectarIntegracion(db, storeId, validar(proveedor));
   } catch (err) {
     return traducir(err);
   }

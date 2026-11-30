@@ -220,7 +220,11 @@ export function ordenDesdeApi(data: any): OrdenExterna {
       titulo: typeof p.name === "string" ? p.name : undefined,
     }))
     .filter((l: LineaExterna) => l.externalProductId !== "undefined" && Number.isInteger(l.cantidad));
-  return { cancelada: data?.status === "cancelled", lineas };
+  const creada = typeof data?.created_at === "string" ? new Date(data.created_at) : null;
+  return {
+    cancelada: data?.status === "cancelled", lineas,
+    creadaEn: creada && !Number.isNaN(creada.getTime()) ? creada : null,
+  };
 }
 
 function textoLocalizado(v: unknown): string {

@@ -943,6 +943,13 @@ export const storeIntegrations = pgTable("store_integrations", {
   colchon: integer("colchon").notNull().default(0),
   ultimaSincronizacion: timestamp("ultima_sincronizacion"),
   ultimoError: text("ultimo_error"),
+  /**
+   * Cuándo se conectó la cuenta por última vez. Una orden creada antes no se
+   * descuenta aunque llegue un aviso de que cambió (se despachó, se pagó):
+   * esa venta ya estaba reflejada en el stock de acá cuando se vinculó.
+   * Null en filas anteriores: se toma `created_at`.
+   */
+  conectadaEn: timestamp("conectada_en"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("store_integrations_store_provider_idx").on(t.storeId, t.provider),

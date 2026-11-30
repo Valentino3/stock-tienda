@@ -16,6 +16,7 @@ import { marcarParaSincronizar } from "@/domain/sync-pendiente";
  */
 
 const aadToken = (storeId: number, provider: Proveedor) => `${storeId}:${provider}.token`;
+const aadRefresh = (storeId: number, provider: Proveedor) => `${storeId}:${provider}.refresh`;
 
 export type Integracion = typeof storeIntegrations.$inferSelect;
 
@@ -31,6 +32,62 @@ export function tokenDe(integracion: Integracion): string | null {
   return openSecret(integracion.accessTokenSealed, aadToken(integracion.storeId, integracion.provider as Proveedor));
 }
 
+/** Desde cuándo cuentan las órdenes de la plataforma: ver `conectadaEn`. */
+export const ordenesDesde = (i: Integracion): Date => i.conectadaEn ?? i.createdAt;
+
+export type TokensNuevos = { accessToken: string; refreshToken: string; expiresIn: number };
+
+/** Margen antes del vencimiento: un token que vence en 2 minutos no se usa para una tanda de 50 empujes. */
+const MARGEN_VENCIMIENTO_MS = 5 * 60_000;
+
+/**
+ * El token de acceso vigente, renovándolo si está por vencer.
+ *
+ * El refresh token de MercadoLibre es de UN uso: si dos procesos lo canjean a
+ * la vez, el segundo recibe `invalid_grant` y, peor, el que guarda último
+ * puede pisar el refresh nuevo con uno ya gastado. Eso deja la cuenta
+ * desconectada hasta que el dueño vuelva a autorizar. Por eso la renovación
+ * va con la fila bloqueada (`FOR UPDATE`): el segundo espera, vuelve a leer,
+ * ve el token nuevo y no canjea nada.
+ *
+ * La llamada HTTP queda dentro de esa transacción a propósito. Solo bloquea a
+ * otros que quieran renovar el mismo token, no a ventas ni a stock.
+ */
+export async function tokenVigente(
+  db: any,
+  storeId: number,
+  provider: Proveedor,
+  renovar: (refreshToken: string) => Promise<TokensNuevos>,
+  ahora: () => Date = () => new Date(),
+): Promise<string | null> {
+  const vigente = (i: Integracion | undefined) =>
+    i?.activa && i.accessTokenSealed &&
+    (!i.tokenExpiresAt || i.tokenExpiresAt.getTime() - ahora().getTime() > MARGEN_VENCIMIENTO_MS);
+
+  const integracion = await integracionDe(db, storeId, provider);
+  if (!integracion?.activa || !integracion.accessTokenSealed) return null;
+  if (vigente(integracion)) return tokenDe(integracion);
+
+  return db.transaction(async (tx: any) => {
+    const [fila] = await tx.select().from(storeIntegrations)
+      .where(and(eq(storeIntegrations.storeId, storeId), eq(storeIntegrations.provider, provider)))
+      .for("update");
+    if (!fila?.activa || !fila.accessTokenSealed) return null;
+    // Otro proceso lo renovó mientras esperábamos el lock.
+    if (vigente(fila)) return tokenDe(fila);
+    if (!fila.refreshTokenSealed) throw new Error("TOKEN_VENCIDO");
+
+    const refresh = openSecret(fila.refreshTokenSealed, aadRefresh(storeId, provider));
+    const nuevos = await renovar(refresh);
+    await tx.update(storeIntegrations).set({
+      accessTokenSealed: sealSecret(nuevos.accessToken, aadToken(storeId, provider)),
+      refreshTokenSealed: sealSecret(nuevos.refreshToken, aadRefresh(storeId, provider)),
+      tokenExpiresAt: new Date(ahora().getTime() + nuevos.expiresIn * 1000),
+    }).where(eq(storeIntegrations.id, fila.id));
+    return nuevos.accessToken;
+  });
+}
+
 /**
  * Conecta (o reconecta) la tienda con su cuenta en la plataforma.
  *
@@ -40,7 +97,11 @@ export function tokenDe(integracion: Integracion): string | null {
  */
 export async function conectarIntegracion(
   db: any,
-  input: { storeId: number; provider: Proveedor; externalStoreId: string; accessToken: string },
+  input: {
+    storeId: number; provider: Proveedor; externalStoreId: string; accessToken: string;
+    /** Solo las plataformas cuyo token vence (MercadoLibre: 6 horas). */
+    refreshToken?: string | null; tokenExpiresAt?: Date | null;
+  },
 ): Promise<Integracion> {
   if (!esProveedor(input.provider)) throw new Error("PROVEEDOR_INVALIDO");
   const externalStoreId = input.externalStoreId?.trim();
@@ -63,8 +124,13 @@ export async function conectarIntegracion(
     const valores = {
       externalStoreId,
       accessTokenSealed: sealSecret(input.accessToken, aadToken(input.storeId, input.provider)),
+      refreshTokenSealed: input.refreshToken
+        ? sealSecret(input.refreshToken, aadRefresh(input.storeId, input.provider))
+        : null,
+      tokenExpiresAt: input.tokenExpiresAt ?? null,
       activa: true,
       ultimoError: null,
+      conectadaEn: new Date(),
     };
     const [row] = await tx.insert(storeIntegrations)
       .values({ storeId: input.storeId, provider: input.provider, ...valores })
@@ -84,7 +150,7 @@ export async function conectarIntegracion(
 export async function desconectarIntegracion(db: any, storeId: number, provider: Proveedor) {
   await db.transaction(async (tx: any) => {
     await tx.update(storeIntegrations)
-      .set({ activa: false, accessTokenSealed: null })
+      .set({ activa: false, accessTokenSealed: null, refreshTokenSealed: null, tokenExpiresAt: null })
       .where(and(eq(storeIntegrations.storeId, storeId), eq(storeIntegrations.provider, provider)));
     await tx.delete(stockSyncPendiente)
       .where(and(eq(stockSyncPendiente.storeId, storeId), eq(stockSyncPendiente.provider, provider)));
