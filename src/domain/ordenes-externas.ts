@@ -20,7 +20,12 @@ import { createSyncNotification } from "@/domain/notifications";
  */
 
 /** Lo que importa de una orden de la plataforma, ya traducido. */
-export type OrdenExterna = { cancelada: boolean; lineas: LineaExterna[] };
+export type OrdenExterna = {
+  cancelada: boolean;
+  lineas: LineaExterna[];
+  /** Cuándo se creó en la plataforma, si se sabe. Ver `desde` en `procesarOrdenesPendientes`. */
+  creadaEn?: Date | null;
+};
 
 /**
  * Anota que una orden cambió. Devuelve la tienda, o null si la tienda de la
@@ -95,6 +100,12 @@ export async function procesarOrdenesPendientes(
   input: {
     storeId: number; provider: Proveedor;
     leerOrden: (externalOrderId: string) => Promise<OrdenExterna | null>;
+    /**
+     * Órdenes creadas antes de esto se descartan: son de antes de conectar,
+     * y su venta ya estaba en el stock de acá. Sin esto, el aviso de que una
+     * orden vieja se despachó la descontaría por primera vez.
+     */
+    desde?: Date | null;
     limite?: number; ahora?: Date;
   },
 ): Promise<ResultadoOrdenes> {
@@ -112,7 +123,8 @@ export async function procesarOrdenesPendientes(
   for (const p of pendientes as any[]) {
     try {
       const orden = await input.leerOrden(p.externalOrderId);
-      if (orden == null) {
+      const vieja = orden?.creadaEn && input.desde && orden.creadaEn.getTime() < input.desde.getTime();
+      if (orden == null || vieja) {
         resultado.descartadas++;
       } else {
         await reconciliarOrdenExterna(db, {

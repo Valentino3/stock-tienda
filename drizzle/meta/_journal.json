@@ -330,6 +330,13 @@
       "when": 1796003917855,
       "tag": "0046_ordenes_externas_pendientes",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796009470084,
+      "tag": "0047_integracion_conectada_en",
+      "breakpoints": true
     }
   ]
 }

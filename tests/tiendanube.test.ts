@@ -19,7 +19,7 @@ import {
   ClienteTiendaNube, canjearCodigo, firmaValida, ordenDesdeApi, siguientePagina, urlAutorizacion,
   type ConfigTiendaNube,
 } from "@/lib/tiendanube/api";
-import { sincronizarTienda } from "@/lib/integraciones/sincronizar";
+import { sincronizarPlataforma } from "@/lib/integraciones/sincronizar";
 
 /**
  * 🔴 Tienda Nube.
@@ -199,8 +199,10 @@ describe("cliente HTTP", () => {
     expect(ordenDesdeApi(orden("cancelled"))).toEqual({
       cancelada: true,
       lineas: [{ externalProductId: "P1", externalVariantId: "V1", sku: "MAZO-1", cantidad: 2, titulo: "Mazo" }],
+      creadaEn: null,
     });
-    expect(ordenDesdeApi({ status: "closed", products: [] })).toEqual({ cancelada: false, lineas: [] });
+    expect(ordenDesdeApi({ status: "closed", products: [], created_at: "2026-11-01T10:00:00-03:00" }))
+      .toEqual({ cancelada: false, lineas: [], creadaEn: new Date("2026-11-01T13:00:00Z") });
   });
 
   it("suscribe los webhooks sin duplicar y corrige los que apuntan a otro dominio", async () => {
@@ -463,7 +465,7 @@ describe("sincronizar una tienda de punta a punta", () => {
     await guardarColchon(db, store, "tiendanube", 1);
     await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "55" });
     const tn = tiendaNubeFalsa({ ordenes: { "55": orden("open") } });
-    const r = await sincronizarTienda(db, store, { cfg: CFG, fetch: tn.fetch });
+    const r = await sincronizarPlataforma(db, store, "tiendanube", { cfg: { tiendanube: CFG }, fetch: tn.fetch });
     expect(r?.ordenes).toEqual({ procesadas: 1, fallidas: 0, descartadas: 0 });
     expect(await stockDe()).toBe(8);
     expect(tn.stock.get("P1/V1")).toBe(7);
@@ -474,8 +476,23 @@ describe("sincronizar una tienda de punta a punta", () => {
 
   it("sin la app configurada o desconectada no hace nada", async () => {
     await conectarYVincular();
-    expect(await sincronizarTienda(db, store, { cfg: null })).toBeNull();
+    expect(await sincronizarPlataforma(db, store, "tiendanube", { cfg: { tiendanube: null } })).toBeNull();
     await desconectarIntegracion(db, store, "tiendanube");
-    expect(await sincronizarTienda(db, store, { cfg: CFG, fetch: tiendaNubeFalsa().fetch })).toBeNull();
+    expect(await sincronizarPlataforma(db, store, "tiendanube", { cfg: { tiendanube: CFG }, fetch: tiendaNubeFalsa().fetch })).toBeNull();
+  });
+
+  it("una orden creada antes de conectar no descuenta, aunque avise que cambió", async () => {
+    await conectarYVincular();
+    await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "40" });
+    await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "41" });
+    const tn = tiendaNubeFalsa({
+      ordenes: {
+        "40": { ...orden("open"), created_at: "2020-01-01T00:00:00-03:00" },
+        "41": { ...orden("open"), created_at: new Date(Date.now() + 60_000).toISOString() },
+      },
+    });
+    const r = await sincronizarPlataforma(db, store, "tiendanube", { cfg: { tiendanube: CFG }, fetch: tn.fetch });
+    expect(r?.ordenes).toEqual({ procesadas: 1, fallidas: 0, descartadas: 1 });
+    expect(await stockDe()).toBe(8);
   });
 });
