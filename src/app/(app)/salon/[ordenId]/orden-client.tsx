@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { money, number } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { aUsd, type Moneda } from "@/domain/moneda";
 import type { Order, OrderItem, Sale } from "@/db/schema";
 import {
   agregarVariosALaComanda, anularLinea, buscarParaComanda, cambiarCantidadDeItem, cambiarMozo,
@@ -35,7 +36,7 @@ const METODOS = [
 type Metodo = (typeof METODOS)[number]["value"];
 
 export function OrdenClient({
-  orden, items, clientes, ventas, titulo, mozos, mesasLibres, carta,
+  orden, items, clientes, ventas, titulo, mozos, mesasLibres, carta, usdRate = null,
 }: {
   orden: Order;
   items: OrderItem[];
@@ -45,6 +46,8 @@ export function OrdenClient({
   mozos: { id: string; name: string }[];
   mesasLibres: { id: number; nombre: string; sector: string }[];
   carta: PlatoDeLaCarta[];
+  /** Cotización efectiva del dólar. null = no se ofrece cobrar en dólares. */
+  usdRate?: number | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -55,6 +58,9 @@ export function OrdenClient({
   const [categoria, setCategoria] = useState<string | null>(null);
   const [resultados, setResultados] = useState<Resultado[]>([]);
   const [metodo, setMetodo] = useState<Metodo>("efectivo");
+  // Moneda de los papeles del cobro. La plata es en pesos igual.
+  const [moneda, setMoneda] = useState<Moneda>("ARS");
+  const enDolares = moneda === "USD" && usdRate != null;
   const [clientId, setClientId] = useState("");
   const [seleccion, setSeleccion] = useState<number[]>([]);
   const [error, setError] = useState("");
@@ -274,6 +280,7 @@ export function OrdenClient({
           itemIds: seleccion.length ? seleccion : undefined,
           saleDiscount: valorDescuento > 0 ? { kind: tipoDescuento, value: valorDescuento } : undefined,
           uid,
+          moneda: enDolares ? "USD" : undefined,
         });
       } catch {
         // No se sabe si el cobro entró. La clave se conserva: tocar Cobrar de
@@ -305,6 +312,7 @@ export function OrdenClient({
         setDescuento("");
         setMontos({ efectivo: "", transferencia: "", tarjeta: "", cuenta: "" });
         setDividido(false);
+        setMoneda("ARS");
         if (!res.parcial) router.push("/salon");
         else router.refresh();
       }
@@ -788,11 +796,36 @@ export function OrdenClient({
               </div>
 
               <div className="flex items-baseline justify-between">
-                <span className="text-sm text-muted-foreground">
+                <span className="flex items-center gap-2 text-sm text-muted-foreground">
                   {seleccion.length ? `${seleccion.length} ítem(s) elegidos` : "Total de la mesa"}
+                  {usdRate != null && (
+                    <span role="group" aria-label="Moneda del cobro" className="inline-flex overflow-hidden rounded-md border text-xs">
+                      {(["ARS", "USD"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          aria-pressed={(enDolares ? "USD" : "ARS") === m}
+                          onClick={() => setMoneda(m)}
+                          className={cn(
+                            "px-2 py-0.5 font-medium",
+                            (enDolares ? "USD" : "ARS") === m ? "bg-foreground text-background" : "hover:bg-accent",
+                          )}
+                        >
+                          {m === "ARS" ? "Pesos" : "Dólares"}
+                        </button>
+                      ))}
+                    </span>
+                  )}
                 </span>
-                <span className="figure text-xl font-semibold">{money(aCobrar)}</span>
+                <span className="figure text-xl font-semibold">
+                  {enDolares ? money(aUsd(aCobrar, usdRate), "USD") : money(aCobrar)}
+                </span>
               </div>
+              {enDolares && (
+                <p className="-mt-3 text-right text-xs text-muted-foreground">
+                  {money(aCobrar)} · cotización {money(usdRate)}
+                </p>
+              )}
               {montoDescuento > 0 && (
                 <p className="-mt-3 text-right text-xs text-muted-foreground">
                   {money(totalACobrar)} − {money(montoDescuento)} de descuento
@@ -965,6 +998,7 @@ export function OrdenClient({
           titulo={titulo}
           items={impagos}
           comensales={orden.guests}
+          usdRate={enDolares ? usdRate : null}
           onClose={() => setMostrarCuenta(false)}
         />
       )}

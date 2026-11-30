@@ -63,6 +63,13 @@ export type Remito = {
   voidedReason: string | null;
   discountAmount: number;
   total: number;
+  /**
+   * Moneda del papel y la cotización congelada al cobrar. Los importes de
+   * arriba siguen en pesos (son los de la caja); la conversión la hace el
+   * papel con `montosEnUsd`, que es lo que garantiza que cierre al centavo.
+   */
+  moneda: "ARS" | "USD";
+  usdRate: number | null;
   /** Sincronizada después de que la caja se cerró. Ver el aviso de arriba. */
   posteriorAlCierre: boolean;
   lineas: LineaRemito[];
@@ -315,6 +322,8 @@ async function armarRemitos(db: any, condicion: any, cerradaEn: Date | null): Pr
     voidedReason: f.sale.voidedReason ?? null,
     discountAmount: f.sale.discountAmount,
     total: f.sale.total,
+    moneda: f.sale.moneda === "USD" ? "USD" : "ARS",
+    usdRate: f.sale.usdRate ?? null,
     posteriorAlCierre: cerradaEn != null && f.sale.createdAt > cerradaEn,
     lineas: porVenta.get(f.sale.id) ?? [],
   }));

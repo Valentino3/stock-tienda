@@ -8,11 +8,24 @@ const currency = new Intl.NumberFormat("es-AR", {
   maximumFractionDigits: 2,
 });
 
+// "US$ 1.234,50": mismo formato es-AR, con el símbolo que no se confunde con
+// el de los pesos. Un papel en dólares con "$" a secas es un papel ambiguo.
+const dolares = new Intl.NumberFormat("es-AR", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 const decimal = new Intl.NumberFormat("es-AR");
 
-/** Importe en pesos, formato es-AR. Tolera null/undefined. */
-export function money(n: number | null | undefined): string {
-  return currency.format(n ?? 0);
+/**
+ * Importe con formato es-AR. Tolera null/undefined. Sin moneda, pesos: así
+ * siguen todas las llamadas de siempre. "USD" solo para los papeles de una
+ * venta en dólares (ver src/domain/moneda.ts).
+ */
+export function money(n: number | null | undefined, moneda: "ARS" | "USD" = "ARS"): string {
+  return (moneda === "USD" ? dolares : currency).format(n ?? 0);
 }
 
 /** Entero/decimal con separador de miles es-AR (cantidades, unidades, stock). */

@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { ItemLibreForm } from "./item-libre-form";
 import { money, number } from "@/lib/format";
 import type { PriceList } from "@/domain/sales";
+import { aUsd, type Moneda } from "@/domain/moneda";
 import { buscarEnCatalogo, MIN_CARACTERES } from "@/lib/offline/busqueda";
 import { esErrorDeRed } from "@/lib/errores-red";
 import {
@@ -120,6 +121,11 @@ const PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/** El total del aviso de venta, en la moneda de sus papeles. */
+function importeDe(r: { total: number; moneda?: Moneda; usdRate?: number | null }) {
+  return r.moneda === "USD" && r.usdRate ? money(aUsd(r.total, r.usdRate), "USD") : money(r.total);
+}
+
 /**
  * Carrito persistido en localStorage por tienda.
  *
@@ -147,6 +153,8 @@ type CarritoGuardado = {
   clientId: string;
   saleDiscountKind: DiscountKind;
   saleDiscountValue: number;
+  /** Opcional sin bump de versión: un carrito guardado antes vuelve en pesos. */
+  moneda?: Moneda;
 };
 
 /** El tipo de documento se infiere por el largo: un campo, sin selector. */
@@ -227,7 +235,7 @@ function DiscountControl({
 
 export function SaleForm({
   clients: initialClients, storeId, cashSessionId, esDueno, vendedores, usuarioId,
-  preciosActualizadosEn = null,
+  preciosActualizadosEn = null, usdRate = null,
 }: {
   clients: ClientOption[]; storeId: number; cashSessionId: number; esDueno: boolean;
   /** Usuarios activos de la tienda a los que se puede acreditar la venta. */
@@ -236,6 +244,8 @@ export function SaleForm({
   usuarioId: string;
   /** Ultimo recalculo de precios de la tienda, en ISO. null = nunca hubo. */
   preciosActualizadosEn?: string | null;
+  /** Cotización efectiva del dólar de la tienda. null = no se puede cobrar en dólares. */
+  usdRate?: number | null;
 }) {
   const { conectado, verificado, catalogo, clientesNuevos, meta } = useEstadoOffline();
   // Sin conexión NO se busca contra el servidor, pero tampoco se cae: si hay
@@ -309,6 +319,8 @@ export function SaleForm({
     ...vendedores.filter((v) => v.id !== usuarioId),
   ];
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("efectivo");
+  // Moneda de los papeles. La plata es en pesos igual (ver domain/moneda.ts).
+  const [moneda, setMoneda] = useState<Moneda>("ARS");
   const [clients, setClients] = useState<ClientOption[]>(initialClients);
   const [clientId, setClientId] = useState<string>("");
   const [saleDiscountKind, setSaleDiscountKind] = useState<DiscountKind>("amount");
@@ -347,6 +359,7 @@ export function SaleForm({
         setClientId(snap.clientId ?? "");
         setSaleDiscountKind(snap.saleDiscountKind ?? "amount");
         setSaleDiscountValue(snap.saleDiscountValue ?? 0);
+        setMoneda(snap.moneda === "USD" ? "USD" : "ARS");
       }
     } catch {
       // Storage lleno, deshabilitado o con contenido de otra versión: se sigue
@@ -364,12 +377,13 @@ export function SaleForm({
       }
       const snap: CarritoGuardado = {
         v: CARRITO_VERSION, uid: saleUid, cart, paymentMethod, sellerId, clientId, saleDiscountKind, saleDiscountValue,
+        moneda,
       };
       localStorage.setItem(carritoKey(storeId), JSON.stringify(snap));
     } catch {
       // Idem: guardar es best-effort.
     }
-  }, [storeId, cart, saleUid, paymentMethod, sellerId, clientId, saleDiscountKind, saleDiscountValue]);
+  }, [storeId, cart, saleUid, paymentMethod, sellerId, clientId, saleDiscountKind, saleDiscountValue, moneda]);
 
   // Alta de cliente inline (para venta a cuenta sin salir de la pantalla).
   const [newClientOpen, setNewClientOpen] = useState(false);
@@ -689,6 +703,12 @@ export function SaleForm({
   const subtotal = round2(lines.reduce((acc, l) => acc + l.net, 0));
   const saleDiscount = resolveDiscount(saleDiscountKind, saleDiscountValue, subtotal);
   const total = round2(subtotal - saleDiscount);
+  // Sin conexión vale la cotización de la foto: es con la que se va a cobrar.
+  // Sin cotización no se ofrece el dólar, y un carrito que venía en dólares
+  // vuelve a pesos en vez de imprimir un papel sin conversión.
+  const cotizacionUsd = offline ? (meta?.usdRate ?? null) : usdRate;
+  const monedaVenta: Moneda = cotizacionUsd != null ? moneda : "ARS";
+  const totalUsd = cotizacionUsd != null ? aUsd(total, cotizacionUsd) : null;
   const totalDiscount = round2(lines.reduce((acc, l) => acc + l.discount, 0) + saleDiscount);
   const units = cart.reduce((acc, i) => acc + i.quantity, 0);
 
@@ -772,6 +792,8 @@ export function SaleForm({
         })),
         saleDiscount: saleDiscountValue > 0 ? { kind: saleDiscountKind, value: saleDiscountValue } : undefined,
         uid,
+        // En pesos el payload queda idéntico al de siempre.
+        moneda: monedaVenta === "USD" ? "USD" : undefined,
       });
       if ("error" in res && res.error) {
         setError(res.error);
@@ -790,11 +812,11 @@ export function SaleForm({
           onClick: () => window.open(`/ventas/${res.saleId}/remito`, "_blank"),
         };
         if (res.duplicada) {
-          toast.info(`La venta #${res.saleId} ya estaba registrada — ${money(res.total)}. No se cobró de nuevo.`, {
+          toast.info(`La venta #${res.saleId} ya estaba registrada — ${importeDe(res)}. No se cobró de nuevo.`, {
             action: verRemito,
           });
         } else {
-          toast.success(`Venta #${res.saleId} registrada — ${money(res.total)}`, {
+          toast.success(`Venta #${res.saleId} registrada — ${importeDe(res)}`, {
             action: verRemito,
             duration: 8000,
           });
@@ -805,6 +827,7 @@ export function SaleForm({
         setSaleDiscountValue(0);
         setClientId("");
         setPaymentMethod("efectivo");
+        setMoneda("ARS");
         setDividido(false);
         setMontos({ efectivo: "", transferencia: "", tarjeta: "", cuenta: "" });
         // Un vendedor pegado entre ventas es el modo de falla silencioso de
@@ -845,6 +868,8 @@ export function SaleForm({
       clientId: paymentMethod === "cuenta" ? clienteId : null,
       clientUid: paymentMethod === "cuenta" ? clienteUid : null,
       total,
+      moneda: monedaVenta,
+      usdRate: monedaVenta === "USD" ? cotizacionUsd : null,
       intentos: 0,
     };
 
@@ -860,7 +885,9 @@ export function SaleForm({
       return;
     }
 
-    toast.success(`Venta guardada sin conexión — ${money(total)}. Se sincroniza al volver internet.`);
+    toast.success(
+      `Venta guardada sin conexión — ${monedaVenta === "USD" && totalUsd != null ? money(totalUsd, "USD") : money(total)}. Se sincroniza al volver internet.`,
+    );
     setTicket(venta);
     setCart([]);
     setSaleUid("");
@@ -868,6 +895,7 @@ export function SaleForm({
     setSaleDiscountValue(0);
     setClientId("");
     setPaymentMethod("efectivo");
+    setMoneda("ARS");
     setDividido(false);
     setMontos({ efectivo: "", transferencia: "", tarjeta: "", cuenta: "" });
     setSellerId(usuarioId);
@@ -1192,12 +1220,44 @@ export function SaleForm({
         </CardHeader>
         <CardContent className="space-y-5">
           <div>
-            <SectionLabel aside={<span className="text-xs text-muted-foreground">{number(units)} u.</span>}>
+            <SectionLabel
+              aside={
+                <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  {number(units)} u.
+                  {/* En la fila del Total y no en un bloque nuevo: dos locales
+                      usan esta pantalla de memoria, y empujar el Medio de pago
+                      hacia abajo se paga en velocidad de mostrador. */}
+                  {cotizacionUsd != null && (
+                    <span role="group" aria-label="Moneda de la venta" className="inline-flex overflow-hidden rounded-md border">
+                      {(["ARS", "USD"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          aria-pressed={monedaVenta === m}
+                          onClick={() => setMoneda(m)}
+                          className={cn(
+                            "px-2 py-0.5 font-medium",
+                            monedaVenta === m ? "bg-foreground text-background" : "hover:bg-muted",
+                          )}
+                        >
+                          {m === "ARS" ? "Pesos" : "Dólares"}
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                </span>
+              }
+            >
               Total
             </SectionLabel>
             <p className="figure mt-1.5 text-4xl font-semibold tracking-tight tabular-nums">
-              {money(total)}
+              {monedaVenta === "USD" && totalUsd != null ? money(totalUsd, "USD") : money(total)}
             </p>
+            {monedaVenta === "USD" && cotizacionUsd != null && (
+              <p className="figure mt-1 text-xs text-muted-foreground">
+                {money(total)} · cotización {money(cotizacionUsd)}
+              </p>
+            )}
             {totalDiscount > 0 && (
               <p className="figure mt-1 text-xs text-muted-foreground">
                 Subtotal {money(subtotal + saleDiscount)} · descuento −{money(totalDiscount)}

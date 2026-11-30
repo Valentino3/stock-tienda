@@ -302,6 +302,13 @@
       "when": 1795968147499,
       "tag": "0042_cotizacion_automatica",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1795970172227,
+      "tag": "0043_moneda_por_venta",
+      "breakpoints": true
     }
   ]
 }

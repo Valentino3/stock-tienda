@@ -6,6 +6,7 @@ import { requireStore } from "@/lib/session";
 import { cartaDelSalon, getOrden, listarMesas, mozosDisponibles, ventasDeOrden } from "@/domain/orders";
 import { PageHeader } from "@/components/ui/page-header";
 import { OrdenClient } from "./orden-client";
+import { cotizacionVigente } from "@/domain/cotizacion";
 
 export default async function OrdenPage({ params }: { params: Promise<{ ordenId: string }> }) {
   const { storeId } = await requireStore();
@@ -15,7 +16,7 @@ export default async function OrdenPage({ params }: { params: Promise<{ ordenId:
   const detalle = await getOrden(db, storeId, ordenId);
   if (!detalle) notFound();
 
-  const [listaClientes, ventas, mozos, mesas, carta] = await Promise.all([
+  const [listaClientes, ventas, mozos, mesas, carta, cotizacion] = await Promise.all([
     db.select({ id: clients.id, name: clients.name })
       .from(clients)
       .where(and(eq(clients.storeId, storeId), eq(clients.active, true)))
@@ -24,6 +25,7 @@ export default async function OrdenPage({ params }: { params: Promise<{ ordenId:
     mozosDisponibles(db, storeId),
     listarMesas(db, storeId),
     cartaDelSalon(db, storeId),
+    cotizacionVigente(db, storeId),
   ]);
   // A dónde se puede pasar: solo mesas libres. Una ocupada sería unir mesas.
   const mesasLibres = mesas
@@ -47,6 +49,7 @@ export default async function OrdenPage({ params }: { params: Promise<{ ordenId:
         mozos={mozos}
         mesasLibres={mesasLibres}
         carta={carta}
+        usdRate={cotizacion.efectiva}
       />
     </div>
   );

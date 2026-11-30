@@ -8,6 +8,8 @@ import { searchVariants as searchVariantsQuery } from "@/domain/catalog";
 import { createClient } from "@/domain/clients";
 import { DOC_CUIT, DOC_DNI, normalizarDoc, validarCuit } from "@/domain/fiscal-catalogs";
 import { esErrorDeRed } from "@/lib/errores-red";
+import { cotizacionVigente } from "@/domain/cotizacion";
+import { esMonedaValida, type Moneda } from "@/domain/moneda";
 
 /**
  * Alta rápida de cliente desde la pantalla de venta (para venta a cuenta).
@@ -70,6 +72,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   SELLER_NOT_IN_STORE: "Ese vendedor no es de esta tienda. Recargá la pantalla y elegilo de nuevo.",
   SELLER_INACTIVE: "Ese vendedor está desactivado. Elegí otro.",
   ITEM_LIBRE_INVALIDO: "El ítem libre necesita un nombre y un precio mayor a cero.",
+  SIN_COTIZACION: "La tienda no tiene cotización del dólar: cargala en Precios o cobrá en pesos.",
+  MONEDA_INVALIDA: "Moneda inválida.",
 };
 
 // Un uid válido es el crypto.randomUUID() que arma el carrito en el cliente.
@@ -95,6 +99,8 @@ export async function submitSale(input: {
   sellerId?: string;
   // Clave de idempotencia del carrito. El cliente la conserva entre reintentos.
   uid?: string;
+  /** Moneda de los papeles. La cotización la pone el servidor, no el navegador. */
+  moneda?: Moneda;
 }) {
   const { id: operador, storeId } = await requireStore();
   const sellerId = input.sellerId?.trim() || operador;
@@ -115,7 +121,12 @@ export async function submitSale(input: {
     if (pagosInvalidos) return { error: "Pago inválido" };
   }
   if (input.uid !== undefined && !UUID_RE.test(input.uid)) return { error: "Identificador de venta inválido" };
+  if (input.moneda !== undefined && !esMonedaValida(input.moneda)) return { error: "Moneda inválida" };
   try {
+    // Afuera de la transacción de createSale, que solo lee lo guardado: si la
+    // fuente es automática y el dato está viejo, este es el fetch que lo
+    // renueva. Si la API no responde, se cobra con el último dato.
+    if (input.moneda === "USD") await cotizacionVigente(db, storeId);
     // ⚠️ El orden importa: `sellerId` ahora también vive dentro de `input`, así
     // que lo derivado del servidor va DESPUÉS del spread. Con el orden viejo
     // (`{ storeId, sellerId, ...input }`) el cliente pisaba el vendedor ya
@@ -125,7 +136,10 @@ export async function submitSale(input: {
     const libreId = input.items.some((i) => i.libre) ? await varianteItemLibre(db, storeId) : null;
     const items = input.items.map((i) => (i.libre ? { ...i, variantId: libreId! } : i));
     const sale = await createSale(db, { ...input, items, storeId, sellerId, registeredBy: operador });
-    return { ok: true as const, saleId: sale.id, total: sale.total, duplicada: sale.duplicada === true };
+    return {
+      ok: true as const, saleId: sale.id, total: sale.total, duplicada: sale.duplicada === true,
+      moneda: sale.moneda as Moneda, usdRate: sale.usdRate,
+    };
   } catch (e) {
     // El total del servidor va en el mensaje: si un precio cambio con el
     // carrito abierto, reintentar a ciegas con el total viejo falla siempre.

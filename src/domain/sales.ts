@@ -9,6 +9,8 @@ import { createSyncNotification } from "@/domain/notifications";
 import { UID_ITEM_LIBRE, validarLibre, type DatosLibre } from "@/domain/item-libre";
 // El mismo mínimo para anular una venta que un movimiento de cuenta.
 import { MOTIVO_MIN } from "@/domain/clients";
+import { cotizacionVigente } from "@/domain/cotizacion";
+import { esMonedaValida, type Moneda } from "@/domain/moneda";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -140,6 +142,16 @@ export type SaleInput = {
   uid?: string | null;
   // Orden del salón que originó la venta, si vino de una mesa.
   orderId?: number | null;
+  /**
+   * Moneda de los papeles de la venta. Ausente = "ARS", lo de siempre. Con
+   * "USD" se congela la cotización vigente de la tienda en `sales.usd_rate`;
+   * la plata sigue siendo en pesos (ver src/domain/moneda.ts).
+   *
+   * La cotización NO viene del navegador: se lee de la tienda adentro de la
+   * transacción. Quien llama debería refrescarla antes (`cotizacionVigente`
+   * hace un fetch y no puede correr adentro de la transacción).
+   */
+  moneda?: Moneda;
 };
 
 /**
@@ -203,6 +215,10 @@ export async function createSale(
   // la cuenta del cliente— cuelga de acá, no del acreditado: ver el insert.
   const operador = input.registeredBy ?? input.sellerId;
   if (input.items.length === 0) throw new Error("EMPTY_SALE");
+  // Se valida acá y no se deja llegar al CHECK: un valor basura abortaría la
+  // transacción con un error de Postgres ilegible para el cajero.
+  const moneda = input.moneda ?? "ARS";
+  if (!esMonedaValida(moneda)) throw new Error("MONEDA_INVALIDA");
   if (input.items.some((i) => i.quantity <= 0 || !Number.isInteger(i.quantity))) throw new Error("INVALID_QUANTITY");
 
   // Una forma o la otra, nunca las dos ni ninguna.
@@ -337,6 +353,16 @@ export async function createSale(
       }
       const fiado = montoACuenta(pagos);
 
+      // Sin salir a la red: adentro de una transacción un fetch la mantendría
+      // abierta hasta el timeout. Lee lo último guardado, que quien llama
+      // acaba de refrescar.
+      let usdRate: number | null = null;
+      if (moneda === "USD") {
+        const { efectiva } = await cotizacionVigente(tx, input.storeId, { refrescar: false });
+        if (efectiva == null) throw new Error("SIN_COTIZACION");
+        usdRate = efectiva;
+      }
+
       const [sale] = await tx.insert(sales).values({
         storeId: input.storeId,
         uid,
@@ -351,6 +377,8 @@ export async function createSale(
         paymentMethod: medioPrincipal(pagos),
         clientId: fiado > 0 ? input.clientId : null,
         orderId: input.orderId ?? null,
+        moneda,
+        usdRate,
         remitoNumero: await reservarNumeroDeRemito(tx, input.storeId),
       }).returning();
 

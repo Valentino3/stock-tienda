@@ -5,6 +5,7 @@ import {
 } from "@/db/schema";
 import { createSale, type Discount } from "@/domain/sales";
 import type { Pago, PaymentMethod } from "@/domain/pagos";
+import type { Moneda } from "@/domain/moneda";
 import { MOTIVO_MIN } from "@/domain/clients";
 import { diaOperativo } from "@/lib/dates";
 import { UID_ITEM_LIBRE, validarLibre, varianteItemLibre } from "@/domain/item-libre";
@@ -517,6 +518,8 @@ export async function pagarOrden(
     saleDiscount?: Discount;
     itemIds?: number[];
     uid?: string | null;
+    /** Moneda de los papeles. Ver `SaleInput.moneda`. */
+    moneda?: Moneda;
   },
 ): Promise<ResultadoPago> {
   const uid = input.uid?.trim() || null;
@@ -608,6 +611,7 @@ export async function pagarOrden(
       saleDiscount: input.saleDiscount,
       orderId: orden.id,
       uid,
+      moneda: input.moneda,
       items: [...[...porVariante].map(([variantId, quantity]) => ({ variantId, quantity })), ...lineasLibres],
     }, {
       // Lo de la mesa ya se sirvió: si el stock cargado no alcanza, se cobra

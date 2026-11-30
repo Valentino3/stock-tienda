@@ -5,6 +5,7 @@ import {
 import { applyStockMovement } from "@/domain/stock";
 import { calcularTotales, esListaValida, resolverPrecio, type Discount, type PriceList } from "@/domain/sales";
 import { createSyncNotification } from "@/domain/notifications";
+import { esCotizacionDeVentaValida, type Moneda } from "@/domain/moneda";
 
 /**
  * Sincronización de ventas cobradas sin conexión.
@@ -117,6 +118,13 @@ export type VentaOffline = {
   clientId?: number | null;
   /** Cliente dado de alta sin conexión, que todavía no tiene id. */
   clientUid?: string | null;
+  /**
+   * Moneda de los papeles y la cotización que tenía el dispositivo (la de su
+   * foto). Igual que `unitPrice`, vale la del dispositivo: es con la que se le
+   * cobró al cliente, y la de la tienda al sincronizar puede ser otra.
+   */
+  moneda?: string;
+  usdRate?: number | null;
 };
 
 export type ResultadoVenta = {
@@ -286,6 +294,29 @@ export async function replayClientes(
   }
 
   return resultados;
+}
+
+/**
+ * Moneda de los papeles de una venta offline.
+ *
+ * Nunca rechaza: la venta ya está cobrada, y perderla por un dato de
+ * presentación sería peor que imprimirla en pesos. La plata es en pesos igual
+ * (ver src/domain/moneda.ts), así que caer a "ARS" no cambia ningún número del
+ * arqueo; solo el papel. Se avisa para que alguien sepa por qué.
+ */
+export function monedaDeReplay(
+  venta: Pick<VentaOffline, "moneda" | "usdRate">, avisos: string[],
+): { moneda: Moneda; usdRate: number | null } {
+  if (venta.moneda === undefined || venta.moneda === "ARS") return { moneda: "ARS", usdRate: null };
+  if (venta.moneda === "USD" && esCotizacionDeVentaValida(venta.usdRate)) {
+    return { moneda: "USD", usdRate: Math.round(venta.usdRate * 100) / 100 };
+  }
+  avisos.push(
+    venta.moneda === "USD"
+      ? "La venta era en dólares pero llegó sin una cotización válida: se registró en pesos."
+      : "La moneda de la venta era desconocida: se registró en pesos.",
+  );
+  return { moneda: "ARS", usdRate: null };
 }
 
 /** Acota la fecha del dispositivo a una ventana creíble alrededor del reloj del servidor. */
@@ -458,6 +489,7 @@ export async function replaySale(
         registeredBy: sellerId,
         cashSessionId: caja.id,
         createdAt: acotarFecha(venta.capturadoEn, avisos),
+        ...monedaDeReplay(venta, avisos),
         total,
         discountAmount: saleDiscount,
         paymentMethod: venta.paymentMethod,

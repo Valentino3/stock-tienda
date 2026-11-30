@@ -553,7 +553,29 @@ export const sales = pgTable("sales", {
    * cuenta. Cada pago parcial es una venta con su propio comprobante.
    */
   orderId: integer("order_id").references((): AnyPgColumn => orders.id),
+  /**
+   * Moneda en la que se le habló al cliente: la de sus papeles (remito,
+   * ticket, cuenta de mesa). NO es la moneda de la plata: `total`, los items y
+   * `sale_payments` siguen en pesos, y sobre eso suma todo. Ver
+   * src/domain/moneda.ts.
+   */
+  moneda: text("moneda").notNull().default("ARS"),
+  /**
+   * Cotización con la que se convirtió, congelada al cobrar. Snapshot por el
+   * mismo motivo que `sale_items.priceList`: la cotización de la tienda cambia
+   * cada media hora, y un remito reimpreso mañana tiene que decir lo mismo que
+   * el que se llevó el cliente. Null en las ventas en pesos.
+   */
+  usdRate: numeric("usd_rate", { precision: 12, scale: 2, mode: "number" }),
 }, (t) => [
+  check("sales_moneda_valida", sql`${t.moneda} in ('ARS', 'USD')`),
+  // Una venta en dólares sin cotización no se puede imprimir; con cotización
+  // inválida, imprimiría cualquier cosa. El `is not null` no sobra: `NULL > 0`
+  // da NULL, y un CHECK que da NULL PASA.
+  check(
+    "sales_usd_con_cotizacion",
+    sql`(${t.moneda} = 'ARS' and ${t.usdRate} is null) or (${t.moneda} = 'USD' and ${t.usdRate} is not null and ${t.usdRate} > 0)`,
+  ),
   index("sales_store_idx").on(t.storeId),
   // Backstop en DB de la idempotencia: dos submits con el mismo uid no pueden
   // producir dos ventas ni aunque corran en paralelo. No necesita cláusula

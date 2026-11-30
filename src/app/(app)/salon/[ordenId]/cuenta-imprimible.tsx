@@ -2,6 +2,7 @@
 import { HojaImprimible } from "@/components/ticket/hoja-imprimible";
 import { money, number } from "@/lib/format";
 import type { OrderItem } from "@/db/schema";
+import { aUsd, montosEnUsd } from "@/domain/moneda";
 
 /**
  * La cuenta de la mesa: el papel que se lleva a la mesa antes de cobrar.
@@ -15,7 +16,7 @@ import type { OrderItem } from "@/db/schema";
  * con el cliente y con ARCA.
  */
 export function CuentaImprimible({
-  titulo, items, comensales, onClose,
+  titulo, items, comensales, onClose, usdRate = null,
 }: {
   /** "Mesa 4" o "Pedido #12". */
   titulo: string;
@@ -23,9 +24,24 @@ export function CuentaImprimible({
   items: OrderItem[];
   comensales: number | null;
   onClose: () => void;
+  /** Con cotización, la cuenta sale en dólares (la moneda elegida para cobrar). */
+  usdRate?: number | null;
 }) {
   const total = items.reduce((a, i) => a + i.quantity * i.unitPrice, 0);
-  const porComensal = comensales && comensales > 1 ? total / comensales : null;
+  // En dólares se convierte todo de una vez, como el remito: las líneas suman
+  // el total al centavo (ver domain/moneda.ts).
+  const usd = usdRate != null
+    ? montosEnUsd({
+        lineas: items.map((i) => i.quantity * i.unitPrice),
+        bonificaciones: items.map(() => 0),
+        descuento: 0,
+        total,
+        pagos: [total],
+      }, usdRate)
+    : null;
+  const plata = (n: number) => money(n, usd ? "USD" : "ARS");
+  const totalPapel = usd ? usd.total : total;
+  const porComensal = comensales && comensales > 1 ? totalPapel / comensales : null;
 
   return (
     <HojaImprimible titulo={`Cuenta de ${titulo}`} onClose={onClose}>
@@ -41,18 +57,18 @@ export function CuentaImprimible({
 
       <table className="w-full">
         <tbody>
-          {items.map((i) => (
+          {items.map((i, k) => (
             <tr key={i.id} className="align-top">
               <td className="py-0.5">
                 {i.nameSnapshot}
                 <br />
                 <span className="figure text-[10px]">
-                  {number(i.quantity)} × {money(i.unitPrice)}
+                  {number(i.quantity)} × {plata(usdRate != null ? aUsd(i.unitPrice, usdRate) : i.unitPrice)}
                   {i.notes && ` · ${i.notes}`}
                 </span>
               </td>
               <td className="figure py-0.5 text-right whitespace-nowrap">
-                {money(i.quantity * i.unitPrice)}
+                {plata(usd ? usd.lineas[k] : i.quantity * i.unitPrice)}
               </td>
             </tr>
           ))}
@@ -62,12 +78,19 @@ export function CuentaImprimible({
       <hr className="my-2 border-black/30" />
 
       <div className="flex justify-between text-sm font-semibold">
-        <span>Total</span><span className="figure">{money(total)}</span>
+        <span>Total</span><span className="figure">{plata(totalPapel)}</span>
       </div>
+      {usdRate != null && (
+        <p className="figure text-[10px]">Cotización {money(usdRate)} · equivale a {money(total)}</p>
+      )}
       {porComensal != null && (
         // La pregunta más frecuente de la mesa. Sale gratis calcularla acá.
         <div className="mt-1 flex justify-between text-[10px]">
-          <span>Por comensal</span><span className="figure">{money(Math.ceil(porComensal))}</span>
+          {/* Redondeo hacia arriba: en pesos al peso, en dólares al centavo. */}
+          <span>Por comensal</span>
+          <span className="figure">
+            {plata(usd ? Math.ceil(porComensal * 100) / 100 : Math.ceil(porComensal))}
+          </span>
         </div>
       )}
 
