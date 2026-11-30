@@ -1,6 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
+import { sincronizarDespues } from "@/lib/integraciones/sincronizar";
 import { requireStoreOwner } from "@/lib/session";
 import { voidSale } from "@/domain/sales";
 import { getFiscalConfig } from "@/domain/fiscal-config";
@@ -17,6 +18,7 @@ export async function voidSaleAction(saleId: number, reason: string) {
   const { id, storeId } = await requireStoreOwner();
   try {
     await voidSale(db, { saleId, storeId, userId: id, reason });
+    sincronizarDespues(storeId);
   } catch (e) {
     const codigo = e instanceof Error ? e.message : "";
     return { error: ERRORES_ANULAR[codigo] ?? "No se pudo anular" };

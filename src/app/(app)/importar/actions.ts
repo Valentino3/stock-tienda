@@ -1,5 +1,6 @@
 "use server";
 import { db } from "@/db";
+import { sincronizarDespues } from "@/lib/integraciones/sincronizar";
 import { requireStoreOwner } from "@/lib/session";
 import { confirmImportBatch } from "@/domain/import-batches";
 import { revalidatePath } from "next/cache";
@@ -30,6 +31,7 @@ export async function confirmImport(batchId: string) {
   const user = await requireStoreOwner();
   try {
     const result = await confirmImportBatch(db, user.storeId, String(batchId), user.id);
+    sincronizarDespues(user.storeId);
     revalidatePath("/productos");
     return { ok: true as const, ...result };
   } catch (e) {

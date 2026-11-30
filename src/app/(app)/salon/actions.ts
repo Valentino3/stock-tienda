@@ -1,6 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
+import { sincronizarDespues } from "@/lib/integraciones/sincronizar";
 import { requireStore, requireStoreOwner } from "@/lib/session";
 import {
   abrirOrden, agregarItem, anularItem, cambiarCantidad, cambiarComensales, cambiarNota, cancelarOrden,
@@ -213,6 +214,7 @@ export async function cobrarComanda(input: {
     // Refresco afuera de la transacción: ver submitSale en /vender.
     if (input.moneda === "USD") await cotizacionVigente(db, storeId);
     const r = await pagarOrden(db, { ...input, storeId, userId });
+    sincronizarDespues(storeId);
     revalidatePath("/salon");
     revalidatePath(`/salon/${input.orderId}`);
     revalidatePath("/ventas");

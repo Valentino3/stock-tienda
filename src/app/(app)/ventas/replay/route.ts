@@ -1,4 +1,5 @@
 import { db } from "@/db";
+import { sincronizarDespues } from "@/lib/integraciones/sincronizar";
 import { assertSameOrigin, requireStore } from "@/lib/session";
 import {
   puedeSincronizar, replayLote, uidsYaSincronizados,
@@ -74,6 +75,7 @@ export async function POST(req: Request) {
   // el servidor puede acreditar. Que el dispositivo mande otro id sería confiar
   // en el cliente para atribuir ventas.
   const resultado = await replayLote(db, { storeId, sellerId, productos, clientes, ventas });
+  sincronizarDespues(storeId);
 
   // 207: el lote se procesó pero no todo entró. El cliente tiene que mirar
   // venta por venta, no asumir éxito global.

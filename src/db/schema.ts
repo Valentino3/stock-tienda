@@ -1019,6 +1019,30 @@ export const stockSyncPendiente = pgTable("stock_sync_pendiente", {
   primaryKey({ columns: [t.storeId, t.variantId, t.provider] }),
 ]);
 
+/**
+ * Órdenes de una plataforma que avisaron que cambiaron y todavía no se
+ * procesaron. El webhook solo anota acá y contesta: la plataforma corta a los
+ * pocos segundos, y leer la orden más descontar el stock no siempre entra en
+ * ese tiempo. Si el proceso falla, la fila queda y se reintenta.
+ *
+ * Una fila por orden, no por aviso: "creada", "pagada" y "cancelada" de la
+ * misma orden son una sola lectura, y lo que se aplica es el estado que tenga
+ * la orden en ese momento.
+ */
+export const ordenesExternasPendientes = pgTable("ordenes_externas_pendientes", {
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  provider: text("provider").notNull(),
+  externalOrderId: text("external_order_id").notNull(),
+  recibidaEn: timestamp("recibida_en").notNull().defaultNow(),
+  /** Mismo criterio que `stock_sync_pendiente.version`. */
+  version: integer("version").notNull().default(1),
+  intentos: integer("intentos").notNull().default(0),
+  ultimoError: text("ultimo_error"),
+  proximoIntento: timestamp("proximo_intento"),
+}, (t) => [
+  primaryKey({ columns: [t.storeId, t.provider, t.externalOrderId] }),
+]);
+
 // Salidas de efectivo de una caja: gastos (empleado) y egresos (dueño).
 export const cashMovements = pgTable("cash_movements", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
