@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   products, productVariants, sales, saleItems, salePayments, cashSessions, clients, clientAccountMovements, stores,
+  stockMovements,
 } from "@/db/schema";
 import { applyStockMovement } from "@/domain/stock";
 import { calcularTotales, esListaValida, resolverPrecio, type Discount, type PriceList } from "@/domain/sales";
@@ -173,7 +174,14 @@ export function puedeSincronizar(input: { esDueno: boolean; cantidadProductos: n
  */
 export async function replayProductos(
   db: any,
-  input: { storeId: number; productos: ProductoOffline[] }
+  input: {
+    storeId: number; productos: ProductoOffline[];
+    /**
+     * Quién sincroniza. Con esto el stock inicial deja su asiento en el libro;
+     * sin él (llamadores viejos) el producto se crea igual, como antes.
+     */
+    userId?: string;
+  }
 ): Promise<ResultadoProducto[]> {
   const resultados: ResultadoProducto[] = [];
 
@@ -215,6 +223,15 @@ export async function replayProductos(
         const [variante] = await tx.insert(productVariants).values({
           storeId: input.storeId, productId: prod.id, uid: variantUid, name: "", sku, stock: p.stock,
         }).returning({ id: productVariants.id });
+        // El stock con el que nació también va al libro: sin esto, el libro de
+        // stock no puede explicar de dónde salieron esas unidades. Directo y no
+        // por applyStockMovement porque la fila acaba de nacer con ese stock.
+        if (input.userId && p.stock > 0) {
+          await tx.insert(stockMovements).values({
+            variantId: variante.id, type: "ajuste", quantity: p.stock, userId: input.userId,
+            reason: "alta sin conexión",
+          });
+        }
         return variante.id as number;
       });
 
@@ -612,7 +629,9 @@ export async function replayLote(
     ventas: VentaOffline[];
   }
 ) {
-  const productos = await replayProductos(db, { storeId: input.storeId, productos: input.productos ?? [] });
+  const productos = await replayProductos(db, {
+    storeId: input.storeId, productos: input.productos ?? [], userId: input.sellerId,
+  });
   const variantePorUid = new Map(
     input.productos
       ?.map((p, i) => [p.variantUid, productos[i]?.variantId] as const)
