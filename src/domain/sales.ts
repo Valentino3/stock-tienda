@@ -2,7 +2,7 @@ import { eq, inArray, and, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { products, productVariants, sales, saleItems, salePayments, cashSessions, clients, clientAccountMovements, orderItems, orders, stores, user, type Sale } from "@/db/schema";
 import {
   type Pago, type PaymentMethod, esMetodoValido, normalizarPagos, sumaPagos,
-  medioPrincipal, montoACuenta,
+  medioPrincipal, montoACuenta, pagoValido, resolverPagosEnDolares,
 } from "@/domain/pagos";
 import { applyStockMovement } from "@/domain/stock";
 import { createSyncNotification } from "@/domain/notifications";
@@ -229,10 +229,13 @@ export async function createSale(
     // que `priceList`: un medio basura daria un 22P02 adentro de la
     // transaccion, abortando la venta con un mensaje ilegible.
     if (input.pagos.some((p) => !esMetodoValido(p.method))) throw new Error("INVALID_PAYMENT_METHOD");
-    if (input.pagos.some((p) => !Number.isFinite(p.amount) || p.amount <= 0)) {
-      throw new Error("INVALID_PAYMENT_AMOUNT");
-    }
+    if (input.pagos.some((p) => !pagoValido(p))) throw new Error("INVALID_PAYMENT_AMOUNT");
   }
+  // Billetes de dólar sin venta en dólares: no habría cotización congelada
+  // con la cual pasarlos a pesos ni papel que muestre lo que se pagó.
+  const pideDolares = input.paymentMethod === "efectivo_usd" ||
+    (input.pagos ?? []).some((p) => p.method === "efectivo_usd");
+  if (pideDolares && moneda !== "USD") throw new Error("PAGO_USD_REQUIERE_DOLARES");
   // Los pagos repetidos por medio se suman en vez de rechazarse: dos lineas de
   // tarjeta son indistinguibles entre si y el cajero puede cargarlas asi.
   const pagosPedidos = normalizarPagos(
@@ -339,12 +342,27 @@ export async function createSale(
       if (!vendedor) throw new Error("SELLER_NOT_IN_STORE");
       if (vendedor.banned) throw new Error("SELLER_INACTIVE");
 
+      // Sin salir a la red: adentro de una transacción un fetch la mantendría
+      // abierta hasta el timeout. Lee lo último guardado, que quien llama
+      // acaba de refrescar. Va antes de los pagos: los billetes de dólar se
+      // pasan a pesos con esta cotización.
+      let usdRate: number | null = null;
+      if (moneda === "USD") {
+        const { efectiva } = await cotizacionVigente(tx, input.storeId, { refrescar: false });
+        if (efectiva == null) throw new Error("SIN_COTIZACION");
+        usdRate = efectiva;
+      }
+
       // Recien aca existe el total, que es lo unico contra lo que tiene sentido
       // validar los pagos. Sale de `calcularTotales`, o sea del SERVIDOR: el
       // cajero no puede inventar un total que le cierre con lo que reparte.
-      const pagos = input.pagos
-        ? pagosPedidos
-        : [{ method: input.paymentMethod as PaymentMethod, amount: total }];
+      const pagos = resolverPagosEnDolares(
+        input.pagos
+          ? pagosPedidos
+          : [{ method: input.paymentMethod as PaymentMethod, amount: total }],
+        total,
+        usdRate,
+      );
       if (input.pagos && sumaPagos(pagos) !== total) {
         // Se adjunta el total para que el mensaje pueda decir el numero real:
         // si un precio cambio con el carrito abierto, reintentar a ciegas con
@@ -352,16 +370,6 @@ export async function createSale(
         throw Object.assign(new Error("PAYMENT_TOTAL_MISMATCH"), { total });
       }
       const fiado = montoACuenta(pagos);
-
-      // Sin salir a la red: adentro de una transacción un fetch la mantendría
-      // abierta hasta el timeout. Lee lo último guardado, que quien llama
-      // acaba de refrescar.
-      let usdRate: number | null = null;
-      if (moneda === "USD") {
-        const { efectiva } = await cotizacionVigente(tx, input.storeId, { refrescar: false });
-        if (efectiva == null) throw new Error("SIN_COTIZACION");
-        usdRate = efectiva;
-      }
 
       const [sale] = await tx.insert(sales).values({
         storeId: input.storeId,
@@ -386,7 +394,10 @@ export async function createSale(
       // venta: es lo que hace imposible una venta sin pagos, que es el estado
       // que haria desaparecer plata del arqueo.
       await tx.insert(salePayments).values(
-        pagos.map((p) => ({ saleId: sale.id, method: p.method, amount: p.amount })),
+        pagos.map((p) => ({
+          saleId: sale.id, method: p.method, amount: p.amount,
+          usdAmount: p.method === "efectivo_usd" ? p.usdAmount : null,
+        })),
       );
 
       // Cargo en la cuenta corriente del cliente (queda como deuda). Por el

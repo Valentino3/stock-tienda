@@ -43,12 +43,12 @@ describe("resumirLineas", () => {
 describe("montosPorMedio", () => {
   it("pone cada parte de un pago dividido en su columna y deja vacío lo que no se usó", () => {
     expect(montosPorMedio([{ method: "efectivo", amount: 5000 }, { method: "tarjeta", amount: 7000 }]))
-      .toEqual({ efectivo: 5000, transferencia: null, tarjeta: 7000, cuenta: null });
+      .toEqual({ efectivo: 5000, transferencia: null, tarjeta: 7000, cuenta: null, efectivo_usd: null });
   });
 
   it("un solo medio va entero en su columna", () => {
     expect(montosPorMedio([{ method: "cuenta", amount: 1234.5 }]))
-      .toEqual({ efectivo: null, transferencia: null, tarjeta: null, cuenta: 1234.5 });
+      .toEqual({ efectivo: null, transferencia: null, tarjeta: null, cuenta: 1234.5, efectivo_usd: null });
   });
 });
 

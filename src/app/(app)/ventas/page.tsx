@@ -27,6 +27,7 @@ const PAYMENT_LABELS: Record<string, string> = {
   transferencia: "Transferencia",
   tarjeta: "Tarjeta",
   cuenta: "Cuenta",
+  efectivo_usd: "Efectivo US$",
 };
 
 type Params = { from?: string; to?: string; seller?: string; all?: string; page?: string; facturacion?: string };

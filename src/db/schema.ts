@@ -141,7 +141,11 @@ export const accountRelations = relations(account, ({ one }) => ({
 }));
 
 // ---- dominio ----
-export const paymentMethodEnum = pgEnum("payment_method", ["efectivo", "transferencia", "tarjeta", "cuenta"]);
+// `efectivo_usd`: billetes de dólar. Va al final y como valor nuevo, no como
+// "efectivo con moneda": todo lo que hoy suma `method = 'efectivo'` (el arqueo
+// en pesos, ante todo) tiene que seguir sin ver los dólares, y así no hay que
+// tocar ninguna de esas consultas.
+export const paymentMethodEnum = pgEnum("payment_method", ["efectivo", "transferencia", "tarjeta", "cuenta", "efectivo_usd"]);
 // Movimientos de cuenta corriente de un cliente.
 //   cargo     — suma deuda. Con `saleId`, es una venta a cuenta. Sin `saleId`,
 //               un cargo manual (una deuda de la libreta, algo que se llevó sin
@@ -484,7 +488,22 @@ export const cashSessions = pgTable("cash_sessions", {
   countedCash: numeric("counted_cash", { precision: 12, scale: 2, mode: "number" }),
   difference: numeric("difference", { precision: 12, scale: 2, mode: "number" }),
   notes: text("notes"),
-});
+  /**
+   * La caja en dólares: billetes que entran por `efectivo_usd`. Se arquea
+   * aparte y en dólares, nunca convertida: un faltante de US$ 20 es un
+   * faltante de US$ 20, no de "lo que valían a la cotización de esa hora".
+   *
+   * `openingUsd` con default 0 para que el código anterior siga abriendo
+   * cajas; los otros, null mientras la caja está abierta (igual que los de
+   * pesos) y en las cajas que nunca tocaron dólares.
+   */
+  openingUsd: numeric("opening_usd", { precision: 12, scale: 2, mode: "number" }).notNull().default(0),
+  expectedUsd: numeric("expected_usd", { precision: 12, scale: 2, mode: "number" }),
+  countedUsd: numeric("counted_usd", { precision: 12, scale: 2, mode: "number" }),
+  differenceUsd: numeric("difference_usd", { precision: 12, scale: 2, mode: "number" }),
+}, (t) => [
+  check("cash_sessions_opening_usd_no_negativo", sql`${t.openingUsd} >= 0`),
+]);
 
 export const sales = pgTable("sales", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -793,9 +812,27 @@ export const salePayments = pgTable("sale_payments", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   saleId: integer("sale_id").notNull().references(() => sales.id),
   method: paymentMethodEnum("method").notNull(),
+  /** Siempre en pesos: sobre esto suman el arqueo, los reportes y `check:prod`. */
   amount: numeric("amount", { precision: 12, scale: 2, mode: "number" }).notNull(),
+  /**
+   * Los billetes de dólar que se recibieron, para `efectivo_usd`. `amount` es
+   * su equivalente en pesos a la cotización de la venta; esto es lo que se
+   * arquea en la caja de dólares. Null en cualquier otro medio.
+   */
+  usdAmount: numeric("usd_amount", { precision: 12, scale: 2, mode: "number" }),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [
+  // Dólares si y solo si el medio es en dólares. Con el `is not null`
+  // explícito: un CHECK que da NULL pasa.
+  //
+  // ⚠️ `::text` a propósito: la migración que agrega 'efectivo_usd' al enum
+  // corre en la MISMA transacción que este CHECK, y Postgres no deja usar un
+  // valor de enum nuevo antes del commit ("unsafe use of new value"). Comparar
+  // como texto no lo usa. Ver tests/migraciones-en-transaccion.test.ts.
+  check(
+    "sale_payments_usd_si_y_solo_si_dolares",
+    sql`(${t.method}::text = 'efectivo_usd' and ${t.usdAmount} is not null and ${t.usdAmount} > 0) or (${t.method}::text <> 'efectivo_usd' and ${t.usdAmount} is null)`,
+  ),
   index("sale_payments_sale_idx").on(t.saleId),
   // Un pago por medio por venta. `normalizarPagos` ya suma los repetidos antes
   // de insertar; esto es el backstop para que un doble insert falle ruidoso en

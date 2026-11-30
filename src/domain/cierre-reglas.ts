@@ -12,4 +12,10 @@
  */
 export const UMBRAL_DIFERENCIA_CON_MOTIVO = 1000;
 
+/**
+ * Lo mismo para la caja en dólares, en dólares. Un billete de un dólar mal
+ * contado no necesita explicación; uno de veinte, sí.
+ */
+export const UMBRAL_DIFERENCIA_USD_CON_MOTIVO = 5;
+
 export type MesaAbiertaAlCerrar = { orderId: number; mesa: string | null; total: number; status: string };

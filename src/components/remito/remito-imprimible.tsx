@@ -28,6 +28,7 @@ const METODO: Record<string, string> = {
   transferencia: "transferencia",
   tarjeta: "tarjeta",
   cuenta: "cuenta corriente",
+  efectivo_usd: "dólares en efectivo",
 };
 
 const LISTA: Record<string, string> = {

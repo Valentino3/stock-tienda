@@ -5,7 +5,9 @@ import { sales, user } from "@/db/schema";
 import { requireStore } from "@/lib/session";
 import { xlsxResponse, rangeFromQuery } from "@/lib/xlsx";
 
-const METHOD: Record<string, string> = { efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta", cuenta: "Cuenta" };
+const METHOD: Record<string, string> = {
+  efectivo: "Efectivo", transferencia: "Transferencia", tarjeta: "Tarjeta", cuenta: "Cuenta", efectivo_usd: "Efectivo US$",
+};
 
 export async function GET(req: Request) {
   const { id, role, storeId } = await requireStore();

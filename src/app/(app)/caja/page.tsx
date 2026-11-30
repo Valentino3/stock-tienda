@@ -9,17 +9,25 @@ import { listarRubros } from "@/domain/gastos";
 import { VentasDelTurno } from "@/components/caja/ventas-del-turno";
 import { PageHeader } from "@/components/ui/page-header";
 import { CajaClient } from "./caja-client";
+import { cotizacionVigente } from "@/domain/cotizacion";
 
 export default async function CajaPage() {
   const currentUser = await requireStore();
   const isOwner = currentUser.role === "owner";
   const session = await getOpenSession(db, currentUser.storeId);
+  // Sin cotización la tienda no puede cobrar en dólares, y pedir "dólares
+  // iniciales" sería un campo muerto en cada apertura. Sin salir a la red:
+  // solo importa si hay alguna.
+  const aceptaDolares = (await cotizacionVigente(db, currentUser.storeId, { refrescar: false })).efectiva != null;
 
   if (!session) {
     return (
       <div className="space-y-6">
         <PageHeader title="Caja" description="Abrí la caja para empezar a vender." />
-        <CajaClient session={null} openedByName={null} totals={[]} movements={[]} cobrosCuenta={[]} isOwner={isOwner} />
+        <CajaClient
+          session={null} openedByName={null} totals={[]} movements={[]} cobrosCuenta={[]} isOwner={isOwner}
+          aceptaDolares={aceptaDolares}
+        />
       </div>
     );
   }
@@ -34,6 +42,8 @@ export default async function CajaPage() {
         method: salePayments.method,
         count: sql<number>`count(*)`.mapWith(Number),
         total: sql<number>`coalesce(sum(${salePayments.amount}), 0)`.mapWith(Number),
+        // Los billetes, para `efectivo_usd`. 0 en los demás medios.
+        usd: sql<number>`coalesce(sum(${salePayments.usdAmount}), 0)`.mapWith(Number),
       })
       .from(salePayments)
       .innerJoin(sales, eq(salePayments.saleId, sales.id))
@@ -72,7 +82,11 @@ export default async function CajaPage() {
     <div className="space-y-6">
       <PageHeader title="Caja" description="Caja abierta. Cerrá con el conteo al terminar el turno." />
       <CajaClient
-        session={{ id: session.id, openedAt: session.openedAt, openingCash: session.openingCash }}
+        session={{
+          id: session.id, openedAt: session.openedAt, openingCash: session.openingCash,
+          openingUsd: session.openingUsd,
+        }}
+        aceptaDolares={aceptaDolares}
         openedByName={openedByUser?.name ?? null}
         totals={totals}
         movements={movements.map((m) => ({

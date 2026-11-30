@@ -7,7 +7,7 @@ import {
   agregarItems, borrarMesa, cambiarMesaActiva, crearMesa, dividirItem, editarMesa, faltaStock, moverOrden, pagarOrden,
   transferirMozo, agregarItemLibre,
 } from "@/domain/orders";
-import { esMetodoValido, type Pago, type PaymentMethod } from "@/domain/pagos";
+import { pagoValido, type Pago, type PaymentMethod } from "@/domain/pagos";
 import { money } from "@/lib/format";
 import {
   acomodarMesasSinUbicar, borrarMarcador, crearMarcador, moverMarcador, moverMesa,
@@ -55,6 +55,8 @@ const MENSAJES: Record<string, string> = {
   PAYMENT_INPUT_INVALID: "Elegí cómo se paga.",
   SIN_COTIZACION: "La tienda no tiene cotización del dólar: cargala en Precios o cobrá en pesos.",
   MONEDA_INVALIDA: "Moneda inválida.",
+  PAGO_USD_REQUIERE_DOLARES: "Para cobrar con dólares, elegí Dólares como moneda de la venta.",
+  PAGO_USD_SIN_COTIZACION: "La tienda no tiene cotización del dólar: cargala en Precios.",
   INVALID_PAYMENT_METHOD: "Medio de pago inválido.",
   INVALID_PAYMENT_AMOUNT: "Monto de pago inválido.",
   VARIANT_NOT_FOUND: "Ese producto no existe.",
@@ -202,7 +204,7 @@ export async function cobrarComanda(input: {
   // navegador y el tipo de TypeScript no existe en runtime.
   if (input.pagos !== undefined) {
     const invalidos = !Array.isArray(input.pagos) || input.pagos.length === 0 ||
-      input.pagos.some((p) => !esMetodoValido(p?.method) || !Number.isFinite(p?.amount) || p.amount <= 0);
+      input.pagos.some((p) => !pagoValido(p));
     if (invalidos) return { error: "Pago inválido." };
   }
   if (input.uid !== undefined && !UUID_RE.test(input.uid)) return { error: "Identificador de cobro inválido." };

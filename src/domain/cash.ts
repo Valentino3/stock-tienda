@@ -5,7 +5,9 @@ import {
 } from "@/db/schema";
 import { MOTIVO_MIN } from "@/domain/clients";
 import { validarRubro } from "@/domain/gastos";
-import { UMBRAL_DIFERENCIA_CON_MOTIVO, type MesaAbiertaAlCerrar } from "@/domain/cierre-reglas";
+import {
+  UMBRAL_DIFERENCIA_CON_MOTIVO, UMBRAL_DIFERENCIA_USD_CON_MOTIVO, type MesaAbiertaAlCerrar,
+} from "@/domain/cierre-reglas";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -75,11 +77,23 @@ export async function getSessionCashMovements(db: any, sessionId: number): Promi
 // unique/exclusion, incluyendo índices únicos parciales.
 const PG_UNIQUE_VIOLATION = "23505";
 
-export async function openCashSession(db: any, input: { storeId: number; userId: string; openingCash: number }): Promise<CashSession> {
+export async function openCashSession(
+  db: any,
+  input: {
+    storeId: number; userId: string; openingCash: number;
+    /** Billetes de dólar con los que arranca la caja. Ausente = 0, lo de siempre. */
+    openingUsd?: number;
+  },
+): Promise<CashSession> {
+  const openingUsd = input.openingUsd ?? 0;
+  if (!Number.isFinite(openingUsd) || openingUsd < 0) throw new Error("MONTO_INVALIDO");
   if (await getOpenSession(db, input.storeId)) throw new Error("SESSION_ALREADY_OPEN");
   try {
     const [s] = await db.insert(cashSessions)
-      .values({ storeId: input.storeId, openedBy: input.userId, openingCash: round2(input.openingCash) })
+      .values({
+        storeId: input.storeId, openedBy: input.userId, openingCash: round2(input.openingCash),
+        openingUsd: round2(openingUsd),
+      })
       .returning();
     return s;
   } catch (err: any) {
@@ -103,12 +117,20 @@ export async function closeCashSession(
   input: {
     storeId: number; sessionId: number; userId: string; countedCash: number; notes?: string;
     /**
+     * Billetes de dólar contados. Obligatorio solo si la caja tuvo dólares
+     * (apertura o cobros): una caja que nunca los vio cierra como siempre.
+     */
+    countedUsd?: number;
+    /**
      * Quien cierra vio las mesas abiertas y cierra igual: se van a cobrar en
      * la caja siguiente. Sin esto, cerrar con mesas abiertas se rechaza.
      */
     confirmarMesasAbiertas?: boolean;
   }
 ): Promise<CashSession> {
+  if (input.countedUsd !== undefined && (!Number.isFinite(input.countedUsd) || input.countedUsd < 0)) {
+    throw new Error("MONTO_INVALIDO");
+  }
   return db.transaction(async (tx: any) => {
     // Lock the session row so a concurrent close (or a sale committing
     // between the totals select and the final update) serializes against
@@ -167,6 +189,29 @@ export async function closeCashSession(
       throw Object.assign(new Error("DIFERENCIA_SIN_MOTIVO"), { diferencia });
     }
 
+    // La caja en dólares, en dólares: apertura más los billetes cobrados. Los
+    // pesos de `efectivo_usd` ya quedaron afuera del esperado de arriba, que
+    // solo suma `efectivo`.
+    const [{ usdCobrado }] = await tx
+      .select({ usdCobrado: sql<number>`coalesce(sum(${salePayments.usdAmount}), 0)`.mapWith(Number) })
+      .from(salePayments)
+      .innerJoin(sales, eq(salePayments.saleId, sales.id))
+      .where(and(
+        eq(sales.cashSessionId, input.sessionId), eq(sales.voided, false),
+        eq(salePayments.method, "efectivo_usd"),
+      ));
+    const expectedUsd = round2(session.openingUsd + usdCobrado);
+    const tuvoDolares = session.openingUsd > 0 || usdCobrado > 0;
+    if (tuvoDolares && input.countedUsd === undefined) throw new Error("FALTA_CONTEO_USD");
+    const countedUsd = input.countedUsd !== undefined ? round2(input.countedUsd) : null;
+    const diferenciaUsd = countedUsd != null ? round2(countedUsd - expectedUsd) : null;
+    if (
+      diferenciaUsd != null && Math.abs(diferenciaUsd) >= UMBRAL_DIFERENCIA_USD_CON_MOTIVO &&
+      (input.notes?.trim().length ?? 0) < MOTIVO_MIN
+    ) {
+      throw Object.assign(new Error("DIFERENCIA_SIN_MOTIVO"), { diferencia, diferenciaUsd });
+    }
+
     const [closed] = await tx.update(cashSessions)
       .set({
         // El reloj de la base, el mismo que estampa `sales.createdAt`. La hoja
@@ -180,6 +225,11 @@ export async function closeCashSession(
         totalCard: round2(byMethod.tarjeta ?? 0),
         countedCash: round2(input.countedCash),
         difference: diferencia,
+        // Null si la caja nunca vio dólares: no hay nada que arquear, y un
+        // "esperado 0, contado 0" en cada cierre sería ruido en la hoja.
+        expectedUsd: tuvoDolares || countedUsd != null ? expectedUsd : null,
+        countedUsd,
+        differenceUsd: diferenciaUsd,
         notes: input.notes,
       })
       .where(and(eq(cashSessions.id, input.sessionId), eq(cashSessions.storeId, input.storeId), isNull(cashSessions.closedAt)))
