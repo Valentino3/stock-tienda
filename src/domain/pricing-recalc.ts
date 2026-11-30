@@ -5,6 +5,7 @@ import {
 } from "@/db/schema";
 import { precioDeLista, precioDesdeUsd, usdEfectivo, type ReglaRedondeo } from "@/domain/pricing-usd";
 import { getPricingConfig, marcarPreciosActualizados, reglaDe } from "@/domain/pricing-config";
+import { cotizacionVigente } from "@/domain/cotizacion";
 
 /**
  * Recálculo masivo de precios contra la cotización del dólar.
@@ -194,13 +195,16 @@ async function leerCatalogo(db: any, storeId: number): Promise<FilaCatalogo[]> {
  */
 export async function crearLoteRecalculo(
   db: any,
-  input: { storeId: number; userId: string }
+  input: { storeId: number; userId: string; fetch?: typeof fetch }
 ): Promise<ResumenRecalculo> {
   const cfg = await getPricingConfig(db, input.storeId);
-  if (!cfg?.usdRate) throw new Error("USD_RATE_NOT_SET");
+  // La efectiva (base + recargo), no `usd_rate`: con fuente blue, `usd_rate`
+  // es la última que se cargó a mano y puede tener meses.
+  const cotizacion = await cotizacionVigente(db, input.storeId, { fetch: input.fetch });
+  if (!cfg || cotizacion.efectiva == null) throw new Error("USD_RATE_NOT_SET");
 
   const p: Parametros = {
-    usdRate: cfg.usdRate,
+    usdRate: cotizacion.efectiva,
     regla: reglaDe(cfg),
     cashPct: cfg.cashPct,
     wholesalePct: cfg.wholesalePct,

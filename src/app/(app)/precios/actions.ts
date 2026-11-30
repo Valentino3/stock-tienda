@@ -18,6 +18,8 @@ const MENSAJES: Record<string, string> = {
   INVALID_ROUNDING_MODE: "Redondeo inválido.",
   INVALID_ROUNDING_STEP: "Múltiplo de redondeo inválido.",
   INVALID_PCT: "El porcentaje tiene que estar entre 0 y 99,99.",
+  INVALID_USD_SOURCE: "Fuente de cotización inválida.",
+  INVALID_USD_SURCHARGE: "El recargo tiene que ser cero o más pesos.",
   USD_RATE_NOT_SET: "Cargá la cotización del dólar antes de actualizar precios.",
   BATCH_NOT_FOUND: "Esta actualización ya se aplicó o venció. Volvé a previsualizarla.",
   BATCH_NOT_REVERTIBLE: "Solo se puede deshacer la última actualización.",
@@ -34,6 +36,8 @@ export async function guardarCotizacion(input: {
   roundingStep: number;
   cashPct: number | null;
   wholesalePct: number | null;
+  usdFuente: string;
+  usdRecargo: number;
 }) {
   const { id: userId, storeId } = await requireStoreOwner();
   try {
