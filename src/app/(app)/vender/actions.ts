@@ -1,5 +1,6 @@
 "use server";
 import { db } from "@/db";
+import { sincronizarDespues } from "@/lib/integraciones/sincronizar";
 import { requireStore } from "@/lib/session";
 import { varianteItemLibre } from "@/domain/item-libre";
 import { createSale, type Discount } from "@/domain/sales";
@@ -138,6 +139,7 @@ export async function submitSale(input: {
     const libreId = input.items.some((i) => i.libre) ? await varianteItemLibre(db, storeId) : null;
     const items = input.items.map((i) => (i.libre ? { ...i, variantId: libreId! } : i));
     const sale = await createSale(db, { ...input, items, storeId, sellerId, registeredBy: operador });
+    sincronizarDespues(storeId);
     return {
       ok: true as const, saleId: sale.id, total: sale.total, duplicada: sale.duplicada === true,
       moneda: sale.moneda as Moneda, usdRate: sale.usdRate,

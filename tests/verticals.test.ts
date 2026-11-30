@@ -25,6 +25,7 @@ const NAV_RETAIL_DUENO = [
     links: [
       { href: "/importar", label: "Importar" },
       { href: "/precios", label: "Precios" },
+      { href: "/integraciones", label: "Integraciones" },
       { href: "/reportes", label: "Reportes" },
       { href: "/gastos", label: "Gastos" },
       { href: "/proveedores", label: "Proveedores" },

@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { products, productVariants } from "@/db/schema";
 import { requireStore, requireStoreOwner } from "@/lib/session";
 import { marcarParaSincronizar } from "@/domain/sync-pendiente";
+import { sincronizarDespues } from "@/lib/integraciones/sincronizar";
 import { applyStockMovement } from "@/domain/stock";
 import { crearProducto, crearVariante, renombrarProducto } from "@/domain/products";
 import { createLowStockNotification } from "@/domain/notifications";
@@ -185,6 +186,7 @@ export async function restock(variantId: number, quantity: number) {
     }
     return { error: "No se pudo reponer" };
   }
+  sincronizarDespues(storeId);
   revalidatePath("/productos");
   return { ok: true };
 }
@@ -212,6 +214,7 @@ export async function adjustStock(variantId: number, newStock: number, reason: s
     }
     return { error: "No se pudo ajustar el stock" };
   }
+  sincronizarDespues(storeId);
   revalidatePath("/productos");
   return { ok: true };
 }
@@ -245,6 +248,7 @@ export async function toggleProductActive(productId: number, active: boolean) {
       .where(and(eq(productVariants.productId, productId), eq(productVariants.storeId, storeId)));
     await marcarParaSincronizar(tx, storeId, variantes.map((v) => v.id));
   });
+  sincronizarDespues(storeId);
   revalidatePath("/productos");
   return { ok: true };
 }
@@ -257,6 +261,7 @@ export async function toggleVariantActive(variantId: number, active: boolean) {
     // Ver toggleProductActive: desactivada se publica en 0.
     await marcarParaSincronizar(tx, storeId, [variantId]);
   });
+  sincronizarDespues(storeId);
   revalidatePath("/productos");
   return { ok: true };
 }

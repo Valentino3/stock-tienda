@@ -87,7 +87,11 @@ export type LineaExterna = PublicacionExterna & {
 };
 
 export type ResultadoVentaExterna =
-  | { estado: "aplicada"; descontadas: { variantId: number; cantidad: number; stock: number }[]; sinVincular: LineaExterna[] }
+  | {
+      estado: "aplicada" | "reabierta";
+      descontadas: { variantId: number; cantidad: number; stock: number }[];
+      sinVincular: LineaExterna[];
+    }
   | { estado: "duplicada" };
 
 /**
@@ -103,10 +107,18 @@ export type ResultadoVentaExterna =
  *
  * Una línea que no se puede resolver (publicación sin vincular y sin SKU que
  * coincida) no frena la orden: se descuenta lo que se pudo y se avisa.
+ *
+ * `reabrir`: una orden que se canceló y después se reabrió en la plataforma
+ * vuelve a descontar. Solo lo pide quien leyó el estado ACTUAL de la orden
+ * (`reconciliarOrdenExterna`); un aviso de "orden creada" que llega tarde no
+ * puede reabrir nada.
  */
 export async function aplicarVentaExterna(
   db: any,
-  input: { storeId: number; provider: Proveedor; externalOrderId: string; lineas: LineaExterna[] },
+  input: {
+    storeId: number; provider: Proveedor; externalOrderId: string; lineas: LineaExterna[];
+    reabrir?: boolean;
+  },
 ): Promise<ResultadoVentaExterna> {
   if (!esProveedor(input.provider)) throw new Error("PROVEEDOR_INVALIDO");
   const orderId = input.externalOrderId?.trim();
@@ -121,7 +133,21 @@ export async function aplicarVentaExterna(
       .values({ storeId: input.storeId, provider: input.provider, externalOrderId: orderId })
       .onConflictDoNothing()
       .returning({ id: externalOrders.id });
-    if (!nueva) return { estado: "duplicada" as const };
+    let estado: "aplicada" | "reabierta" = "aplicada";
+    if (!nueva) {
+      if (!input.reabrir) return { estado: "duplicada" as const };
+      // El UPDATE toma el lock de la fila: dos reaperturas a la vez
+      // descuentan una sola vez.
+      const [reabierta] = await tx.update(externalOrders)
+        .set({ estado: "aplicada", canceladaAt: null })
+        .where(and(
+          eq(externalOrders.storeId, input.storeId), eq(externalOrders.provider, input.provider),
+          eq(externalOrders.externalOrderId, orderId), eq(externalOrders.estado, "cancelada"),
+        ))
+        .returning({ id: externalOrders.id });
+      if (!reabierta) return { estado: "duplicada" as const };
+      estado = "reabierta";
+    }
 
     // Resolver cada línea: primero por vínculo, después por SKU.
     const porVariante = new Map<number, number>();
@@ -158,7 +184,7 @@ export async function aplicarVentaExterna(
       });
     }
 
-    return { estado: "aplicada" as const, descontadas, sinVincular };
+    return { estado, descontadas, sinVincular };
   });
 }
 
@@ -168,7 +194,9 @@ export async function aplicarVentaExterna(
  *
  * Devuelve exactamente lo que se descontó —lo dice el libro, por la
  * referencia—, no lo que diga la cancelación: si una línea no se pudo
- * descontar, tampoco se devuelve.
+ * descontar, tampoco se devuelve. Es el NETO de la referencia (descuentos
+ * menos devoluciones), así una orden cancelada, reabierta y vuelta a cancelar
+ * devuelve una vez lo de la última apertura, no las dos.
  */
 export async function revertirVentaExterna(
   db: any,
@@ -197,7 +225,8 @@ export async function revertirVentaExterna(
       .from(stockMovements)
       .innerJoin(productVariants, eq(stockMovements.variantId, productVariants.id))
       .where(and(
-        eq(stockMovements.externalRef, ref), eq(stockMovements.type, "venta_externa"),
+        eq(stockMovements.externalRef, ref),
+        inArray(stockMovements.type, ["venta_externa", "anulacion"]),
         eq(productVariants.storeId, input.storeId),
       ))
       .groupBy(stockMovements.variantId);

@@ -69,6 +69,9 @@ const NAV_ADMIN = (
             // Un restaurante no cotiza su carta en dolares. Mismo criterio que
             // Importar, que tampoco tiene sentido con un menu de 40 platos.
             ...(extra.precios ? [{ href: "/precios", label: "Precios" }] : []),
+            // Stock compartido con Tienda Nube: mismo criterio que Importar, es
+            // para un catálogo de góndola, no para una carta.
+            ...(extra.importar ? [{ href: "/integraciones", label: "Integraciones" }] : []),
             { href: "/reportes", label: "Reportes" },
             { href: "/gastos", label: "Gastos" },
             { href: "/proveedores", label: "Proveedores" },
