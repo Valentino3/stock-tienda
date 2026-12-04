@@ -205,3 +205,83 @@ export function queHacer(f: FilaComparacion, nombre: string): string {
       return `Dar de alta el producto acá con SKU ${f.publicacion.sku}, o corregir el SKU en ${nombre}.`;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Vincular por nombre
+
+/** Desde acá se proponen; por debajo, el parecido es demasiado flojo para ofrecerlo. */
+export const PARECIDO_PROPUESTA = 0.6;
+/** Desde acá la propuesta viene tildada; el resto lo tiene que tildar el dueño a mano. */
+export const PARECIDO_SEGURO = 0.85;
+
+export type ParPorNombre = {
+  aca: VarianteAca;
+  publicacion: PublicacionListada;
+  parecido: number;
+  /** Viene tildado en la pantalla: el parecido es alto. */
+  sugerido: boolean;
+};
+
+/**
+ * Para los productos de acá que todavía no comparten stock, la publicación
+ * de la plataforma con el nombre más parecido. Para cuando los SKU de los dos
+ * lados no se cargaron igual: el dueño revisa la lista y elige.
+ *
+ * Uno a uno: cada variante de acá y cada publicación aparecen a lo sumo una
+ * vez. Se asignan de mayor a menor parecido, así "Remera M" se queda con
+ * "Remera M" y no con "Remera L" solo porque se revisó primero.
+ *
+ * Quedan afuera los dos lados de lo que ya está vinculado y de lo que cruza
+ * por SKU: eso se vincula por el camino del SKU, que es exacto.
+ */
+export async function proponerVinculosPorNombre(
+  db: any,
+  input: { storeId: number; provider: Proveedor; publicaciones: PublicacionListada[] },
+): Promise<ParPorNombre[]> {
+  const { filas, soloAca } = await compararCatalogos(db, input);
+
+  // Publicaciones libres: ni vinculadas ni con un SKU que cruce (ni repetido).
+  const libres = filas
+    .filter((f) => f.estado === "sin_sku" || f.estado === "sku_no_existe")
+    .map((f) => ({ publicacion: f.publicacion, firma: firma(f.publicacion.titulo) }));
+  if (libres.length === 0 || soloAca.length === 0) return [];
+
+  // Un catálogo chico se compara todo contra todo (agarra errores de tipeo:
+  // "Pikachu" / "Pickachu"). Uno grande, solo contra las publicaciones que
+  // comparten alguna palabra, para que la pantalla no tarde minutos.
+  const todoContraTodo = libres.length * soloAca.length <= 2_000_000;
+  const porPalabra = new Map<string, number[]>();
+  libres.forEach((l, i) => {
+    for (const p of l.firma.palabras) {
+      if (p.length < 3) continue;
+      porPalabra.set(p, [...(porPalabra.get(p) ?? []), i]);
+    }
+  });
+
+  const candidatos: { aca: VarianteAca; i: number; parecido: number }[] = [];
+  for (const v of soloAca) {
+    const f = firma(v.nombre);
+    const posibles = new Set<number>();
+    if (todoContraTodo) libres.forEach((_, i) => posibles.add(i));
+    else for (const p of f.palabras) for (const i of porPalabra.get(p) ?? []) posibles.add(i);
+    for (const i of posibles) {
+      const parecido = similitud(f, libres[i].firma);
+      if (parecido >= PARECIDO_PROPUESTA) candidatos.push({ aca: v, i, parecido });
+    }
+  }
+
+  candidatos.sort((a, b) => b.parecido - a.parecido);
+  const tomadasAca = new Set<number>();
+  const tomadasAlla = new Set<number>();
+  const pares: ParPorNombre[] = [];
+  for (const c of candidatos) {
+    if (tomadasAca.has(c.aca.variantId) || tomadasAlla.has(c.i)) continue;
+    tomadasAca.add(c.aca.variantId);
+    tomadasAlla.add(c.i);
+    pares.push({
+      aca: c.aca, publicacion: libres[c.i].publicacion, parecido: c.parecido,
+      sugerido: c.parecido >= PARECIDO_SEGURO,
+    });
+  }
+  return pares.sort((a, b) => b.parecido - a.parecido || a.aca.nombre.localeCompare(b.aca.nombre, "es"));
+}

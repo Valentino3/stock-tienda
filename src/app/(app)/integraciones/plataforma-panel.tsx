@@ -17,6 +17,7 @@ import type { PropuestaVinculos } from "@/domain/integraciones";
 import {
   buscarCoincidencias, desconectar, guardarColchonAction, sincronizarAhora, vincularCoincidencias,
 } from "./actions";
+import { VincularPorNombre } from "./vincular-por-nombre";
 
 /**
  * Vincular → confirmar, como el recálculo de precios: vincular hace que la
@@ -106,6 +107,12 @@ export function PlataformaPanel({ provider, nombre, colchon, vinculadas }: {
           ) : (
             <Propuesta nombre={nombre} propuesta={propuesta} pending={pending} onVincular={vincular} onCancelar={() => setPropuesta(null)} />
           )}
+        </Panel>
+      </Section>
+
+      <Section label="Vincular por nombre">
+        <Panel>
+          <VincularPorNombre provider={provider} nombre={nombre} />
         </Panel>
       </Section>
 

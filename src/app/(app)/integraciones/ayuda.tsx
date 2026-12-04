@@ -30,7 +30,9 @@ export function ComoFunciona() {
       <ul className="list-disc pl-5">
         <li>
           <strong>Vincular:</strong> cada producto de la plataforma se une al de acá que tiene el
-          mismo SKU. Lo que no tiene SKU, o no coincide, no se toca: ni se publica ni se descuenta.
+          mismo SKU. Si los SKU no coinciden, <em>Buscar por nombre</em> propone pares por nombre
+          parecido y vos elegís cuáles unir. Lo que no está vinculado no se toca: ni se publica ni
+          se descuenta.
         </li>
         <li>
           <strong>Colchón:</strong> unidades que se guardan para el local. Con colchón 1, si acá quedan
