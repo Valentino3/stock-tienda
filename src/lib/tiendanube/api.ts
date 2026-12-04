@@ -180,6 +180,21 @@ export class ClienteTiendaNube implements AdaptadorStock {
     return out;
   }
 
+  /** Ids de las órdenes actualizadas desde `desde`, para el barrido diario. */
+  async ordenesRecientes(desde: Date): Promise<string[]> {
+    const out: string[] = [];
+    let url: string | null = `/orders?${new URLSearchParams({
+      updated_at_min: desde.toISOString(), per_page: "200", fields: "id",
+    })}`;
+    // Tope: 20 páginas de 200. Un local no tiene 4.000 órdenes en dos días.
+    for (let pagina = 0; url && pagina < 20; pagina++) {
+      const { data, res }: { data: any; res: Response } = await this.pedir("GET", url);
+      out.push(...(Array.isArray(data) ? data : []).map((o: any) => String(o.id)));
+      url = siguientePagina(res.headers.get("link"));
+    }
+    return out;
+  }
+
   /** La orden traducida, o null si no existe. */
   async leerOrden(externalOrderId: string): Promise<OrdenExterna | null> {
     try {

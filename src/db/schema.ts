@@ -1,6 +1,6 @@
 import {
   pgTable, text, timestamp, boolean, integer, smallint, numeric, jsonb, date, pgEnum, index,
-  uniqueIndex, primaryKey, check, type AnyPgColumn,
+  uniqueIndex, primaryKey, check, pgSequence, type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 // Type-only: se borra al compilar, así que no crea ciclo con domain/import.ts
@@ -1007,6 +1007,16 @@ export const externalOrders = pgTable("external_orders", {
  * forma de mover stock sin dejar el pendiente. Una fila por variante y
  * plataforma: diez ventas seguidas de lo mismo son un solo empuje.
  */
+/**
+ * Versiones de `stock_sync_pendiente`. Salen de una secuencia y no de un
+ * contador por fila porque la fila se borra y se vuelve a crear: con un
+ * contador, la fila nueva arrancaría otra vez en 1, y una pasada lenta que
+ * leyó la versión 1 de la fila vieja la borraría creyendo que es la suya.
+ */
+export const stockSyncVersionSeq = pgSequence("stock_sync_version_seq", {
+  startWith: 1_000_000, maxValue: 2_147_483_647, cycle: true,
+});
+
 export const stockSyncPendiente = pgTable("stock_sync_pendiente", {
   storeId: integer("store_id").notNull().references(() => stores.id),
   variantId: integer("variant_id").notNull().references(() => productVariants.id),
@@ -1018,7 +1028,7 @@ export const stockSyncPendiente = pgTable("stock_sync_pendiente", {
    * no `marcado_en` porque Postgres guarda microsegundos y un `Date` de JS no,
    * así que comparar fechas por igualdad no coincidiría nunca.
    */
-  version: integer("version").notNull().default(1),
+  version: integer("version").notNull().default(sql`nextval('stock_sync_version_seq')`),
   intentos: integer("intentos").notNull().default(0),
   ultimoError: text("ultimo_error"),
   proximoIntento: timestamp("proximo_intento"),
@@ -1046,6 +1056,14 @@ export const ordenesExternasPendientes = pgTable("ordenes_externas_pendientes", 
   intentos: integer("intentos").notNull().default(0),
   ultimoError: text("ultimo_error"),
   proximoIntento: timestamp("proximo_intento"),
+  /**
+   * Un proceso la está leyendo y aplicando hasta este momento. Una misma
+   * orden la procesa uno solo: si dos la leyeran a la vez (una como abierta y
+   * otra como cancelada), la cancelación podría correr antes de que el
+   * descuento exista y no devolver nada. Vence sola si el proceso se cae.
+   * El aviso nuevo NO la toca: sube `version`, y quien la tiene la relee.
+   */
+  procesandoHasta: timestamp("procesando_hasta"),
 }, (t) => [
   primaryKey({ columns: [t.storeId, t.provider, t.externalOrderId] }),
 ]);

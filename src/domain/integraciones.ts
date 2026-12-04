@@ -117,7 +117,8 @@ export async function conectarIntegracion(
 
     const [previa] = await tx.select().from(storeIntegrations)
       .where(and(eq(storeIntegrations.storeId, input.storeId), eq(storeIntegrations.provider, input.provider)));
-    if (previa && previa.externalStoreId !== externalStoreId) {
+    const mismaCuenta = previa != null && previa.externalStoreId === externalStoreId;
+    if (previa && !mismaCuenta) {
       await borrarVinculosYPendientes(tx, input.storeId, input.provider);
     }
 
@@ -130,7 +131,12 @@ export async function conectarIntegracion(
       tokenExpiresAt: input.tokenExpiresAt ?? null,
       activa: true,
       ultimoError: null,
-      conectadaEn: new Date(),
+      // Reconectar la MISMA cuenta (un token vencido, una desconexión por
+      // error) no cambia desde cuándo cuentan sus órdenes: las ventas hechas
+      // mientras estuvo cortada siguen siendo ventas, y una cancelación de
+      // una orden ya descontada tiene que volver. Solo una cuenta nueva
+      // arranca de cero.
+      conectadaEn: mismaCuenta ? (previa.conectadaEn ?? previa.createdAt) : new Date(),
     };
     const [row] = await tx.insert(storeIntegrations)
       .values({ storeId: input.storeId, provider: input.provider, ...valores })
@@ -146,6 +152,10 @@ export async function conectarIntegracion(
 /**
  * Corta la conexión: borra el token y deja de empujar. Los vínculos quedan,
  * para que reconectar la misma cuenta no obligue a vincular todo de nuevo.
+ *
+ * Las órdenes que estaban por procesarse también quedan: son ventas reales
+ * de allá. Desconectada no se procesan; si se reconecta la misma cuenta, se
+ * procesan; si se conecta otra, se borran (`borrarVinculosYPendientes`).
  */
 export async function desconectarIntegracion(db: any, storeId: number, provider: Proveedor) {
   await db.transaction(async (tx: any) => {
@@ -154,16 +164,25 @@ export async function desconectarIntegracion(db: any, storeId: number, provider:
       .where(and(eq(storeIntegrations.storeId, storeId), eq(storeIntegrations.provider, provider)));
     await tx.delete(stockSyncPendiente)
       .where(and(eq(stockSyncPendiente.storeId, storeId), eq(stockSyncPendiente.provider, provider)));
-    await tx.delete(ordenesExternasPendientes)
-      .where(and(eq(ordenesExternasPendientes.storeId, storeId), eq(ordenesExternasPendientes.provider, provider)));
   });
 }
 
-/** La plataforma avisa que desinstalaron la app: lo mismo que desconectar. */
-export async function desconectarPorCuentaExterna(db: any, provider: Proveedor, externalStoreId: string) {
-  const [row] = await db.select({ storeId: storeIntegrations.storeId }).from(storeIntegrations)
+/**
+ * La plataforma avisa que desinstalaron la app: lo mismo que desconectar.
+ *
+ * `soloSiInactiva`: para los avisos que llegan tarde. `store/redact` de
+ * Tienda Nube llega hasta dos días después de desinstalar; si en el medio el
+ * dueño reinstaló y reconectó, ese aviso viejo no puede cortar la conexión
+ * nueva.
+ */
+export async function desconectarPorCuentaExterna(
+  db: any, provider: Proveedor, externalStoreId: string, opts: { soloSiInactiva?: boolean } = {},
+) {
+  const [row] = await db.select({ storeId: storeIntegrations.storeId, activa: storeIntegrations.activa })
+    .from(storeIntegrations)
     .where(and(eq(storeIntegrations.provider, provider), eq(storeIntegrations.externalStoreId, externalStoreId)));
   if (!row) return null;
+  if (opts.soloSiInactiva && row.activa) return null;
   await desconectarIntegracion(db, row.storeId, provider);
   return { storeId: row.storeId as number };
 }

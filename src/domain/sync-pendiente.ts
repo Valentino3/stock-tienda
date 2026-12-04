@@ -27,7 +27,7 @@ export async function marcarParaSincronizar(tx: any, storeId: number, variantIds
     WHERE l.store_id = ${storeId}
       AND l.variant_id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
     ON CONFLICT (store_id, variant_id, provider) DO UPDATE
-      SET marcado_en = EXCLUDED.marcado_en, version = stock_sync_pendiente.version + 1,
+      SET marcado_en = EXCLUDED.marcado_en, version = nextval('stock_sync_version_seq'),
           intentos = 0, ultimo_error = NULL, proximo_intento = NULL
   `);
 }
