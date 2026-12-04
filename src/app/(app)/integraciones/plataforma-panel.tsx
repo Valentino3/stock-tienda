@@ -88,12 +88,21 @@ export function PlataformaPanel({ provider, nombre, colchon, vinculadas }: {
         <Panel className="space-y-4">
           <p className="text-sm text-muted-foreground">
             Se cruzan por SKU: cada variante de {nombre} con la de acá que tenga el mismo SKU.
-            Al vincular, {nombre} pasa a mostrar el stock de acá.
+            Al vincular, {nombre} pasa a mostrar el stock de acá. Para alinear los SKU antes, la
+            comparación en Excel muestra los dos catálogos lado a lado, con qué hacer en cada fila.
           </p>
           {!propuesta ? (
-            <Button onClick={buscar} disabled={pending}>
-              {pending ? "Buscando…" : "Buscar coincidencias"}
-            </Button>
+            <div className="flex flex-wrap gap-3">
+              <Button onClick={buscar} disabled={pending}>
+                {pending ? "Buscando…" : "Buscar coincidencias"}
+              </Button>
+              {/* Solo lee los dos catálogos: no vincula ni cambia nada. */}
+              <Button asChild variant="outline">
+                <a href={`/integraciones/comparacion/${provider}`} download>
+                  Descargar comparación (Excel)
+                </a>
+              </Button>
+            </div>
           ) : (
             <Propuesta nombre={nombre} propuesta={propuesta} pending={pending} onVincular={vincular} onCancelar={() => setPropuesta(null)} />
           )}
