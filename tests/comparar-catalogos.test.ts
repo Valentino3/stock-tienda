@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { createTestDb, seedTestStore } from "./helpers/db";
 import { products, productVariants } from "@/db/schema";
 import { confirmarVinculos, type PublicacionListada } from "@/domain/integraciones";
-import { compararCatalogos, normalizarNombre, queHacer, similitud } from "@/domain/comparar-catalogos";
+import {
+  compararCatalogos, normalizarNombre, proponerVinculosPorNombre, queHacer, similitud,
+} from "@/domain/comparar-catalogos";
 
 /**
  * La comparación de catálogos es para alinear SKUs a mano. Lo que importa:
@@ -102,5 +104,50 @@ describe("parecido de nombres", () => {
     expect(similitud("Mazo Pikachu", "Pikachu Mazo")).toBe(1);
     expect(similitud("Pikachu", "Pickachu")).toBeGreaterThan(0.7);
     expect(similitud("Taza blanca", "Mazo Pikachu")).toBeLessThan(0.3);
+  });
+});
+
+describe("vincular por nombre", () => {
+  it("propone uno a uno, del más parecido al menos, sin lo vinculado ni lo que cruza por SKU", async () => {
+    const remeraL = await variante("Remera básica", "L", "REM-L", 4);
+    const pares = await proponerVinculosPorNombre(db, {
+      storeId: store, provider: "tiendanube",
+      publicaciones: [
+        pub("1", "Mazo Pikachu", "MAZO-PIKA"), // cruza por SKU: no entra
+        pub("9", "Dado rojo", "x"), // ya vinculada: no entra
+        pub("20", "Remera Basica (M)", "TN-REM-M"),
+        pub("21", "Remera Basica (L)", null),
+        pub("22", "Taza Blanka", "TN-TAZA"),
+        pub("23", "Algo que no tiene nada que ver", "TN-X"),
+      ],
+    });
+    const por = Object.fromEntries(pares.map((p) => [p.aca.variantId, p.publicacion.externalProductId]));
+    // Cada remera con su talle, aunque las dos se parezcan entre sí.
+    expect(por[ids.remera]).toBe("20");
+    expect(por[remeraL]).toBe("21");
+    // Un error de tipeo igual se encuentra.
+    expect(por[ids.taza]).toBe("22");
+    expect(por[ids.mazo]).toBeUndefined();
+    expect(por[ids.dado]).toBeUndefined();
+    expect(pares.map((p) => p.publicacion.externalProductId)).not.toContain("23");
+    // Uno a uno.
+    const alla = pares.map((p) => p.publicacion.externalProductId);
+    expect(new Set(alla).size).toBe(alla.length);
+  });
+
+  it("viene tildado solo lo de parecido alto", async () => {
+    const pares = await proponerVinculosPorNombre(db, {
+      storeId: store, provider: "tiendanube",
+      publicaciones: [pub("30", "Taza blanca", "TN-1"), pub("31", "Remera básica talle M algodón", "TN-2")],
+    });
+    const por = Object.fromEntries(pares.map((p) => [p.publicacion.externalProductId, p]));
+    expect(por["30"].sugerido).toBe(true);
+    expect(por["31"]?.sugerido ?? false).toBe(false);
+  });
+
+  it("sin nada parecido, no propone nada", async () => {
+    expect(await proponerVinculosPorNombre(db, {
+      storeId: store, provider: "tiendanube", publicaciones: [pub("40", "Zapatillas running", "Z")],
+    })).toEqual([]);
   });
 });

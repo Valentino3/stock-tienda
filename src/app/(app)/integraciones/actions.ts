@@ -7,6 +7,7 @@ import {
   type PropuestaVinculos,
 } from "@/domain/integraciones";
 import { esProveedor, type Proveedor } from "@/domain/sync-stock";
+import { proponerVinculosPorNombre, type ParPorNombre } from "@/domain/comparar-catalogos";
 import { conexion, sincronizarPlataforma } from "@/lib/integraciones/sincronizar";
 
 /**
@@ -21,6 +22,7 @@ const MENSAJES: Record<string, string> = {
   PROVEEDOR_INVALIDO: "Plataforma inválida.",
   VARIANT_NOT_FOUND: "Alguna variante ya no existe. Volvé a buscar coincidencias.",
   TOKEN_VENCIDO: "La conexión venció. Desconectá y volvé a conectar la cuenta.",
+  DEMASIADOS: "Son demasiados de una vez. Vinculá de a partes.",
 };
 
 function traducir(err: unknown) {
@@ -76,6 +78,59 @@ export async function vincularCoincidencias(proveedor: string):
     await sincronizarPlataforma(db, storeId, provider);
     revalidatePath("/integraciones");
     return { ok: true as const, vinculadas };
+  } catch (err) {
+    return traducir(err);
+  }
+}
+
+/** Vista previa por nombre parecido: no escribe nada. */
+export async function buscarPorNombre(proveedor: string):
+  Promise<{ ok: true; pares: ParPorNombre[] } | { error: string }> {
+  const { storeId } = await requireStoreOwner();
+  try {
+    const provider = validar(proveedor);
+    const publicaciones = await (await conectada(storeId, provider)).listarPublicaciones();
+    return { ok: true as const, pares: await proponerVinculosPorNombre(db, { storeId, provider, publicaciones }) };
+  } catch (err) {
+    return traducir(err);
+  }
+}
+
+const clavePar = (p: { variantId: number; externalProductId: string; externalVariantId: string | null }) =>
+  `${p.variantId}|${p.externalProductId}|${p.externalVariantId ?? ""}`;
+
+/**
+ * Vincula los pares por nombre que el dueño tildó.
+ *
+ * El navegador manda qué pares eligió, pero solo se vinculan los que el
+ * servidor vuelve a proponer ahora: una lista armada a mano (o vieja, si
+ * entre la vista previa y el confirmar cambió algo) no puede atar una
+ * variante a una publicación cualquiera.
+ */
+export async function vincularPorNombre(
+  proveedor: string,
+  elegidos: { variantId: number; externalProductId: string; externalVariantId: string | null }[],
+): Promise<{ ok: true; vinculadas: number; descartadas: number } | { error: string }> {
+  const { storeId } = await requireStoreOwner();
+  try {
+    const provider = validar(proveedor);
+    if (!Array.isArray(elegidos) || elegidos.length === 0) return { ok: true as const, vinculadas: 0, descartadas: 0 };
+    if (elegidos.length > 5000) throw new Error("DEMASIADOS");
+    const publicaciones = await (await conectada(storeId, provider)).listarPublicaciones();
+    const propuestos = new Map(
+      (await proponerVinculosPorNombre(db, { storeId, provider, publicaciones }))
+        .map((p) => [clavePar({ variantId: p.aca.variantId, ...p.publicacion }), p]),
+    );
+    const validos = elegidos.filter((e) => propuestos.has(clavePar(e)));
+    const { vinculadas } = await confirmarVinculos(db, {
+      storeId, provider,
+      vinculos: validos.map((e) => ({
+        variantId: e.variantId, externalProductId: e.externalProductId, externalVariantId: e.externalVariantId,
+      })),
+    });
+    await sincronizarPlataforma(db, storeId, provider);
+    revalidatePath("/integraciones");
+    return { ok: true as const, vinculadas, descartadas: elegidos.length - validos.length };
   } catch (err) {
     return traducir(err);
   }
