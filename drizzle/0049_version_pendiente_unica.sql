@@ -1,0 +1,2 @@
+CREATE SEQUENCE "public"."stock_sync_version_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1000000 CACHE 1 CYCLE;--> statement-breakpoint
+ALTER TABLE "stock_sync_pendiente" ALTER COLUMN "version" SET DEFAULT nextval('stock_sync_version_seq');

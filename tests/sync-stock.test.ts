@@ -140,11 +140,22 @@ describe("todo movimiento de stock deja el pendiente", () => {
       expect(v.stock).toBe(3);
     });
 
-    it("diez ventas seguidas son un solo pendiente, con la versión al día", async () => {
+    it("diez ventas seguidas son un solo pendiente, con una versión nueva en cada una", async () => {
+      const versiones: number[] = [];
       for (let i = 0; i < 3; i++) {
         await createSale(db, { storeId: store, sellerId: "u1", paymentMethod: "efectivo", items: [{ variantId: vId, quantity: 1 }] });
+        versiones.push((await unPendiente()).version);
       }
-      expect((await unPendiente()).version).toBe(3);
+      expect(versiones[1]).toBeGreaterThan(versiones[0]);
+      expect(versiones[2]).toBeGreaterThan(versiones[1]);
+    });
+
+    it("una fila borrada y vuelta a crear no repite la versión de la anterior", async () => {
+      await createSale(db, { storeId: store, sellerId: "u1", paymentMethod: "efectivo", items: [{ variantId: vId, quantity: 1 }] });
+      const vieja = (await unPendiente()).version;
+      await db.delete(stockSyncPendiente);
+      await createSale(db, { storeId: store, sellerId: "u1", paymentMethod: "efectivo", items: [{ variantId: vId, quantity: 1 }] });
+      expect((await unPendiente()).version).not.toBe(vieja);
     });
 
     it("una venta que falla no deja pendiente", async () => {
@@ -335,6 +346,30 @@ describe("empujarPendientes", () => {
     expect(tn.stock.get("P1/V1")).toBe(10);
     expect(await pendientes()).toHaveLength(1);
     // ...y la próxima pasada corrige.
+    await empujarPendientes(db, { storeId: store, adaptador: tn.adaptador });
+    expect(tn.stock.get("P1/V1")).toBe(9);
+    expect(await pendientes()).toEqual([]);
+  });
+
+  it("si otra pasada publicó un número más nuevo mientras esta esperaba, esta no deja el viejo", async () => {
+    await conectar();
+    await vincularVariante(db, { storeId: store, provider: "tiendanube", variantId: vId, externalProductId: "P1", externalVariantId: "V1" });
+    let cruce = false;
+    const tn = plataformaFalsa({
+      alPoner: async () => {
+        if (cruce) return;
+        cruce = true;
+        // Mientras esta pasada espera a la plataforma, se vende una y otra
+        // pasada ya empujó el 9 y borró su pendiente.
+        await createSale(db, { storeId: store, sellerId: "u1", paymentMethod: "efectivo", items: [{ variantId: vId, quantity: 1 }] });
+        await db.delete(stockSyncPendiente);
+      },
+    });
+    await empujarPendientes(db, { storeId: store, adaptador: tn.adaptador });
+    // Esta pasada publicó el 10 de antes, encima del 9...
+    expect(tn.stock.get("P1/V1")).toBe(10);
+    // ...pero se dio cuenta y dejó el pendiente para corregirlo.
+    expect(await pendientes()).toHaveLength(1);
     await empujarPendientes(db, { storeId: store, adaptador: tn.adaptador });
     expect(tn.stock.get("P1/V1")).toBe(9);
     expect(await pendientes()).toEqual([]);

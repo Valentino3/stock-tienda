@@ -27,9 +27,11 @@ export async function POST(req: Request) {
   } catch {
     return new Response("cuerpo inválido", { status: 400 });
   }
-  // Sin `customer` es store/redact: la tienda desinstaló la app.
+  // Sin `customer` es store/redact: la tienda desinstaló la app. Llega hasta
+  // dos días tarde; si mientras tanto reconectaron, no se corta nada (la
+  // desconexión real la hace `app/uninstalled`, que llega en el momento).
   if (aviso.store_id != null && aviso.customer == null) {
-    await desconectarPorCuentaExterna(db, "tiendanube", String(aviso.store_id));
+    await desconectarPorCuentaExterna(db, "tiendanube", String(aviso.store_id), { soloSiInactiva: true });
   }
   return new Response("ok");
 }

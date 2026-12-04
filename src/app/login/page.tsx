@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Label } from "@/components/ui/label";
 import { APP_NAME } from "@/lib/config";
+import { destinoSeguro } from "@/lib/destino-seguro";
 
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -26,7 +27,9 @@ export default function LoginPage() {
     const { error } = await authClient.signIn.email({ email, password });
     setPending(false);
     if (error) setError("Email o contraseña incorrectos");
-    else router.push("/"); // la raíz rutea por rol (super-admin vs tienda)
+    // La raíz rutea por rol (super-admin vs tienda). `siguiente` lo pone quien
+    // mandó al login a mitad de un flujo (la vuelta de Tienda Nube).
+    else router.push(destinoSeguro(new URLSearchParams(window.location.search).get("siguiente")));
   }
 
   return (

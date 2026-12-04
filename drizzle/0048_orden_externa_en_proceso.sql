@@ -1,0 +1,1 @@
+ALTER TABLE "ordenes_externas_pendientes" ADD COLUMN "procesando_hasta" timestamp;

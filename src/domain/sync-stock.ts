@@ -245,6 +245,83 @@ export async function revertirVentaExterna(
   });
 }
 
+/**
+ * Una orden ya descontada que cambió allá (sacaron una línea, bajaron o
+ * subieron una cantidad): deja el descuento de acá igual al de la orden.
+ *
+ * Solo toca variantes que esta orden YA descontó. Una línea que no se pudo
+ * descontar la primera vez (no estaba vinculada) generó un aviso para que el
+ * dueño la ajuste a mano; descontarla ahora, porque mientras tanto la
+ * vincularon, sería descontarla dos veces.
+ *
+ * Con la fila de la orden bloqueada: no corre a la vez que una cancelación o
+ * una reapertura de la misma orden.
+ */
+export async function ajustarVentaExterna(
+  db: any,
+  input: { storeId: number; provider: Proveedor; externalOrderId: string; lineas: LineaExterna[] },
+): Promise<{ estado: "ajustada"; cambios: number } | { estado: "sin_cambios" }> {
+  if (!esProveedor(input.provider)) throw new Error("PROVEEDOR_INVALIDO");
+  const orderId = input.externalOrderId?.trim();
+  if (!orderId) throw new Error("ORDEN_SIN_ID");
+  const ref = referenciaExterna(input.provider, orderId);
+
+  return db.transaction(async (tx: any) => {
+    const [orden] = await tx.select({ id: externalOrders.id }).from(externalOrders)
+      .where(and(
+        eq(externalOrders.storeId, input.storeId), eq(externalOrders.provider, input.provider),
+        eq(externalOrders.externalOrderId, orderId), eq(externalOrders.estado, "aplicada"),
+      ))
+      .for("update");
+    if (!orden) return { estado: "sin_cambios" as const };
+
+    const descontado = await netoDescontado(tx, input.storeId, ref);
+    if (descontado.size === 0) return { estado: "sin_cambios" as const };
+
+    const pedido = new Map<number, number>();
+    for (const l of input.lineas) {
+      const variantId = await resolverVariante(tx, input.storeId, input.provider, l);
+      if (variantId != null && descontado.has(variantId)) {
+        pedido.set(variantId, (pedido.get(variantId) ?? 0) + l.cantidad);
+      }
+    }
+
+    let cambios = 0;
+    for (const [variantId, yaDescontado] of descontado) {
+      const diferencia = (pedido.get(variantId) ?? 0) - yaDescontado;
+      if (diferencia === 0) continue;
+      await applyStockMovement(tx, {
+        variantId, storeId: input.storeId,
+        type: diferencia > 0 ? "venta_externa" : "anulacion",
+        quantity: -diferencia,
+        userId: null, externalRef: ref,
+        reason: `orden editada en ${nombreProveedor(input.provider)}`,
+        permitirNegativo: true,
+      });
+      cambios++;
+    }
+    return cambios > 0 ? { estado: "ajustada" as const, cambios } : { estado: "sin_cambios" as const };
+  });
+}
+
+/** Lo que una orden tiene descontado hoy, por variante, según el libro de stock. */
+async function netoDescontado(tx: any, storeId: number, ref: string): Promise<Map<number, number>> {
+  const filas = await tx
+    .select({
+      variantId: stockMovements.variantId,
+      cantidad: sql<number>`-sum(${stockMovements.quantity})`.mapWith(Number),
+    })
+    .from(stockMovements)
+    .innerJoin(productVariants, eq(stockMovements.variantId, productVariants.id))
+    .where(and(
+      eq(stockMovements.externalRef, ref),
+      inArray(stockMovements.type, ["venta_externa", "anulacion"]),
+      eq(productVariants.storeId, storeId),
+    ))
+    .groupBy(stockMovements.variantId);
+  return new Map((filas as { variantId: number; cantidad: number }[]).map((f) => [f.variantId, f.cantidad]));
+}
+
 async function resolverVariante(
   tx: any, storeId: number, provider: Proveedor, l: LineaExterna,
 ): Promise<number | null> {
@@ -356,6 +433,12 @@ export async function empujarPendientes(
           { externalProductId: l.externalProductId, externalVariantId: l.externalVariantId }, cantidad,
         );
       }
+      // Otra pasada pudo haber empujado un número más nuevo mientras esta
+      // esperaba a la plataforma, y esta acaba de pisarlo con uno viejo. Si
+      // lo publicado ya no es lo que corresponde, queda pendiente otra vez.
+      if (stockAPublicar(await varianteParaPublicar(db, input.storeId, p.variantId) ?? v, integracion.colchon) !== cantidad) {
+        await marcarParaSincronizar(db, input.storeId, [p.variantId]);
+      }
       await borrarSiNoCambio(db, p);
       resultado.empujadas++;
     } catch (err) {
@@ -381,6 +464,17 @@ export async function empujarPendientes(
     .where(eq(storeIntegrations.id, integracion.id));
 
   return resultado;
+}
+
+async function varianteParaPublicar(db: any, storeId: number, variantId: number) {
+  const [v] = await db.select({
+    stock: productVariants.stock, activa: productVariants.active,
+    productoActivo: products.active, llevaStock: products.tracksStock,
+  })
+    .from(productVariants)
+    .innerJoin(products, eq(productVariants.productId, products.id))
+    .where(and(eq(productVariants.storeId, storeId), eq(productVariants.id, variantId)));
+  return v ?? null;
 }
 
 async function borrarSiNoCambio(db: any, p: { storeId: number; variantId: number; provider: string; version: number }) {

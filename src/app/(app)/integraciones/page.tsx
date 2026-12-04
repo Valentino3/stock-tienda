@@ -37,7 +37,7 @@ const ERRORES: Record<string, string> = {
 export default async function IntegracionesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; conectada?: string; plataforma?: string }>;
+  searchParams: Promise<{ error?: string; conectada?: string; plataforma?: string; instalada?: string }>;
 }) {
   let storeId: number;
   try {
@@ -69,6 +69,13 @@ export default async function IntegracionesPage({
       {q.error && (
         <Notice tone="danger" role="alert">
           {plataforma}: {ERRORES[q.error] ?? "No se pudo conectar."}
+        </Notice>
+      )}
+      {q.instalada === "tiendanube" && !tn?.activa && (
+        <Notice tone="info" role="status">
+          La app ya está instalada en tu Tienda Nube. Para terminar, apretá{" "}
+          <strong>Conectar Tienda Nube</strong> acá abajo: es lo que la une con este local. Como ya
+          está instalada, Tienda Nube te devuelve enseguida.
         </Notice>
       )}
       {q.conectada && (
@@ -117,6 +124,12 @@ function Plataforma({ provider, estado, configurada, origen }: {
             la cuenta principal del negocio (no con la de un colaborador). Después elegís qué productos
             se vinculan: nada cambia allá hasta que confirmes.
           </p>
+          {provider === "tiendanube" && (
+            <p className="text-sm text-muted-foreground">
+              Si ya instalaste la app desde la tienda de aplicaciones de Tienda Nube, igual apretá
+              Conectar: la instalación sola no la une con este local.
+            </p>
+          )}
           {estado && estado.vinculadas > 0 && (
             <p className="text-sm text-muted-foreground">
               Tenías {estado.vinculadas} variante(s) vinculadas. Si reconectás la misma cuenta, se

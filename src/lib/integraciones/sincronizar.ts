@@ -21,9 +21,31 @@ export type Conexion = {
   adaptador: AdaptadorStock;
   leerOrden: (id: string) => Promise<OrdenExterna | null>;
   listarPublicaciones: () => Promise<PublicacionListada[]>;
-  /** Solo MercadoLibre: sus notificaciones no se reintentan más de una hora. */
+  /**
+   * Las órdenes tocadas desde `desde`, para el barrido diario: recupera las
+   * que nunca avisaron (una notificación perdida, avisos sin suscribir, días
+   * con la cuenta desconectada).
+   */
   ordenesRecientes?: (desde: Date) => Promise<string[]>;
+  /**
+   * Solo Tienda Nube: vuelve a suscribir los avisos de órdenes. Si una
+   * suscripción falló al conectar o alguien la borró, la integración sigue
+   * "activa" pero las ventas de allá dejan de descontarse acá sin que nadie
+   * se entere. La pasada diaria la repone (no duplica: ver `registrarWebhooks`).
+   */
+  asegurarAvisos?: (urlBase: string) => Promise<void>;
 };
+
+/**
+ * La URL pública de producción, para suscribir avisos. Sale de la variable y
+ * no del request: el cron entra por la URL del deploy, que cambia en cada
+ * deploy y puede estar protegida, y ahí los avisos nunca llegarían.
+ */
+export function urlPublica(env: NodeJS.ProcessEnv = process.env): string | null {
+  const url = env.BETTER_AUTH_URL?.trim().replace(/\/+$/, "");
+  if (!url || !url.startsWith("https://") || /localhost|127\.0\.0\.1/.test(url)) return null;
+  return url;
+}
 
 export type Configs = { tiendanube?: ConfigTiendaNube | null; mercadolibre?: ConfigMercadoLibre | null };
 type Opts = { cfg?: Configs; fetch?: typeof fetch; ahora?: Date };
@@ -42,6 +64,8 @@ export async function conexion(db: any, storeId: number, provider: Proveedor, op
       integracion, adaptador: c,
       leerOrden: (id) => c.leerOrden(id),
       listarPublicaciones: () => c.listarPublicaciones(),
+      asegurarAvisos: (base) => c.registrarWebhooks(`${base}/api/integraciones/tiendanube/webhook`),
+      ordenesRecientes: (desde) => c.ordenesRecientes(desde),
     };
   }
 
@@ -141,30 +165,56 @@ export function sincronizarDespues(storeId: number) {
 }
 
 /**
- * La pasada diaria de todas las tiendas conectadas. Para MercadoLibre además
- * anota las órdenes tocadas en los últimos dos días: sus notificaciones se
- * reintentan solo una hora, y una que se perdió es una venta que acá nunca se
- * descontó. Volver a procesar una orden ya aplicada no cambia nada.
+ * La pasada diaria de todas las tiendas conectadas. Además de reintentar lo
+ * pendiente, anota las órdenes tocadas en los últimos dos días: una venta cuyo
+ * aviso se perdió es una venta que acá nunca se descontó. Volver a procesar
+ * una orden ya aplicada no cambia nada.
+ *
+ * Cada paso falla por separado: que Tienda Nube rechace la suscripción de
+ * avisos no puede frenar los reintentos de stock de esa misma tienda.
  */
-export async function sincronizarTodas(db: any, opts: Opts = {}) {
+export async function sincronizarTodas(db: any, opts: Opts & { urlBase?: string | null } = {}) {
   const activas = await db.select({ storeId: storeIntegrations.storeId, provider: storeIntegrations.provider })
     .from(storeIntegrations).where(eq(storeIntegrations.activa, true));
   let fallidas = 0;
   const ahora = opts.ahora ?? new Date();
   for (const { storeId, provider } of activas as { storeId: number; provider: Proveedor }[]) {
-    try {
-      const c = await conexion(db, storeId, provider, opts);
-      if (c?.ordenesRecientes) {
-        const hace2Dias = new Date(ahora.getTime() - 2 * 24 * 3600_000);
-        for (const id of await c.ordenesRecientes(hace2Dias)) {
-          await anotarOrdenExterna(db, { provider, externalStoreId: c.integracion.externalStoreId, externalOrderId: id });
-        }
+    const paso = async (nombre: string, fn: () => Promise<unknown>) => {
+      try {
+        await fn();
+        return true;
+      } catch (err) {
+        const mensaje = err instanceof Error ? err.message : String(err);
+        console.error(`[sync] tienda ${storeId} ${provider} (${nombre}):`, mensaje);
+        await db.update(storeIntegrations)
+          .set({ ultimoError: `${nombre}: ${mensaje}`.slice(0, 500) })
+          .where(and(eq(storeIntegrations.storeId, storeId), eq(storeIntegrations.provider, provider)))
+          .catch(() => {});
+        return false;
       }
-      await sincronizarPlataforma(db, storeId, provider, { ...opts, presupuestoMs: 60_000 });
-    } catch (err) {
+    };
+    let c: Conexion | null = null;
+    if (!(await paso("conexión", async () => { c = await conexion(db, storeId, provider, opts); }))) {
       fallidas++;
-      console.error(`[sync] tienda ${storeId} ${provider}:`, err instanceof Error ? err.message : err);
+      continue;
     }
+    const cx = c as Conexion | null;
+    const base = opts.urlBase === undefined ? urlPublica() : opts.urlBase;
+    const asegurar = cx?.asegurarAvisos;
+    const recientes = cx?.ordenesRecientes;
+    // La suscripción va última: un empuje que sale bien limpia `ultimoError`,
+    // y si fallara la suscripción, el dueño tiene que verlo en Integraciones.
+    const ok = [
+      recientes ? await paso("órdenes recientes", async () => {
+        const hace2Dias = new Date(ahora.getTime() - 2 * 24 * 3600_000);
+        for (const id of await recientes(hace2Dias)) {
+          await anotarOrdenExterna(db, { provider, externalStoreId: cx!.integracion.externalStoreId, externalOrderId: id, ahora });
+        }
+      }) : true,
+      await paso("sincronizar", () => sincronizarPlataforma(db, storeId, provider, { ...opts, presupuestoMs: 60_000 })),
+      asegurar && base ? await paso("suscribir avisos", () => asegurar(base)) : true,
+    ];
+    if (ok.includes(false)) fallidas++;
   }
   return { integraciones: activas.length, fallidas };
 }

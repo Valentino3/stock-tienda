@@ -19,7 +19,7 @@ import {
   ClienteTiendaNube, canjearCodigo, firmaValida, ordenDesdeApi, siguientePagina, urlAutorizacion,
   type ConfigTiendaNube,
 } from "@/lib/tiendanube/api";
-import { sincronizarPlataforma } from "@/lib/integraciones/sincronizar";
+import { sincronizarPlataforma, sincronizarTodas, urlPublica } from "@/lib/integraciones/sincronizar";
 
 /**
  * 🔴 Tienda Nube.
@@ -71,6 +71,10 @@ function tiendaNubeFalsa(opts: {
   webhooks?: { id: number; event: string; url: string }[];
   rateLimitPrimero?: number;
   caida?: boolean;
+  /** Ids que devuelve el listado de órdenes recientes. */
+  recientes?: string[];
+  /** La API de webhooks contesta error. */
+  webhooksCaidos?: boolean;
 } = {}) {
   const pedidos: { metodo: string; url: string; cuerpo: any; headers: Record<string, string> }[] = [];
   const stock = new Map<string, number>();
@@ -85,6 +89,8 @@ function tiendaNubeFalsa(opts: {
     if (limitar > 0) { limitar--; return new Response("", { status: 429, headers: { "x-rate-limit-reset": "5" } }); }
     const ruta = new URL(url).pathname.replace(/^\/2025-03\/\d+/, "");
     let m;
+    if (ruta === "/orders" && metodo === "GET") return Response.json((opts.recientes ?? []).map((id) => ({ id: Number(id) })));
+    if (ruta.startsWith("/webhooks") && opts.webhooksCaidos) return new Response("{}", { status: 500 });
     if ((m = ruta.match(/^\/orders\/(\w+)$/))) {
       const o = opts.ordenes?.[m[1]];
       return o ? Response.json(o) : new Response(JSON.stringify({ description: "Not Found" }), { status: 404 });
@@ -268,6 +274,48 @@ describe("conexión", () => {
     expect(await db.select().from(stockSyncPendiente)).toHaveLength(0);
   });
 
+  it("reconectar la misma cuenta conserva desde cuándo cuentan sus órdenes; otra cuenta arranca de cero", async () => {
+    await conectarYVincular();
+    const original = (await integracionDe(db, store, "tiendanube"))!.conectadaEn!;
+    await desconectarIntegracion(db, store, "tiendanube");
+    await conectarIntegracion(db, { storeId: store, provider: "tiendanube", externalStoreId: "777", accessToken: "t2" });
+    expect((await integracionDe(db, store, "tiendanube"))!.conectadaEn!.getTime()).toBe(original.getTime());
+    await conectarIntegracion(db, { storeId: store, provider: "tiendanube", externalStoreId: "888", accessToken: "t3" });
+    expect((await integracionDe(db, store, "tiendanube"))!.conectadaEn!.getTime()).toBeGreaterThanOrEqual(original.getTime());
+  });
+
+  it("desconectar no pierde las órdenes por procesar: se procesan al reconectar la misma cuenta", async () => {
+    await conectarYVincular();
+    await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "70" });
+    await desconectarIntegracion(db, store, "tiendanube");
+    expect(await db.select().from(ordenesExternasPendientes)).toHaveLength(1);
+    await conectarIntegracion(db, { storeId: store, provider: "tiendanube", externalStoreId: "777", accessToken: "t2" });
+    const tn = tiendaNubeFalsa({ ordenes: { "70": orden("open") } });
+    await sincronizarPlataforma(db, store, "tiendanube", { cfg: { tiendanube: CFG }, fetch: tn.fetch });
+    expect(await stockDe()).toBe(8);
+  });
+
+  it("una orden ya descontada que se cancela se devuelve aunque sea de antes de la fecha de conexión", async () => {
+    await conectarYVincular();
+    await reconciliarOrdenExterna(db, {
+      storeId: store, provider: "tiendanube", externalOrderId: "71",
+      orden: { cancelada: false, lineas: [{ externalProductId: "P1", externalVariantId: "V1", cantidad: 2 }] },
+    });
+    expect(await stockDe()).toBe(8);
+    await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "71" });
+    const tn = tiendaNubeFalsa({ ordenes: { "71": { ...orden("cancelled"), created_at: "2020-01-01T00:00:00Z" } } });
+    await sincronizarPlataforma(db, store, "tiendanube", { cfg: { tiendanube: CFG }, fetch: tn.fetch });
+    expect(await stockDe()).toBe(10);
+  });
+
+  it("un store/redact atrasado no corta una conexión que se rehízo", async () => {
+    await conectarYVincular();
+    expect(await desconectarPorCuentaExterna(db, "tiendanube", "777", { soloSiInactiva: true })).toBeNull();
+    expect((await integracionDe(db, store, "tiendanube"))!.activa).toBe(true);
+    await desconectarIntegracion(db, store, "tiendanube");
+    expect(await desconectarPorCuentaExterna(db, "tiendanube", "777", { soloSiInactiva: true })).toEqual({ storeId: store });
+  });
+
   it("desinstalar la app desconecta y deja de anotar órdenes", async () => {
     await conectarYVincular();
     expect(await desconectarPorCuentaExterna(db, "tiendanube", "777")).toEqual({ storeId: store });
@@ -393,11 +441,13 @@ describe("órdenes", () => {
     });
     const ahora = new Date();
     const r = await procesarOrdenesPendientes(db, { storeId: store, provider: "tiendanube", leerOrden, ahora });
-    expect(r).toEqual({ procesadas: 1, fallidas: 1, descartadas: 1 });
+    // La "2" no existe todavía: recién avisada, puede que la API no la tenga
+    // aún. Se reintenta en vez de descartarla, y sin aviso al dueño.
+    expect(r).toEqual({ procesadas: 1, fallidas: 2, descartadas: 0 });
     expect(await stockDe()).toBe(8);
-    const quedan = await db.select().from(ordenesExternasPendientes);
-    expect(quedan.map((q) => [q.externalOrderId, q.intentos])).toEqual([["3", 1]]);
-    expect(quedan[0].proximoIntento!.getTime()).toBeGreaterThan(ahora.getTime());
+    const quedan = await db.select().from(ordenesExternasPendientes).orderBy(ordenesExternasPendientes.externalOrderId);
+    expect(quedan.map((q) => [q.externalOrderId, q.intentos, q.procesandoHasta])).toEqual([["2", 1, null], ["3", 1, null]]);
+    expect(quedan[1].proximoIntento!.getTime()).toBeGreaterThan(ahora.getTime());
 
     // Antes de tiempo no se reintenta; después sí, y no repite el aviso.
     expect(await procesarOrdenesPendientes(db, { storeId: store, provider: "tiendanube", leerOrden, ahora }))
@@ -406,6 +456,27 @@ describe("órdenes", () => {
     await procesarOrdenesPendientes(db, { storeId: store, provider: "tiendanube", leerOrden, ahora: despues });
     const avisos = await db.select().from(notifications).where(eq(notifications.type, "sync_externa"));
     expect(avisos).toHaveLength(1);
+
+    // Pasado el rato, una orden que sigue sin existir se descarta.
+    const muchoDespues = new Date(ahora.getTime() + 3 * 3600_000);
+    const r2 = await procesarOrdenesPendientes(db, { storeId: store, provider: "tiendanube", leerOrden, ahora: muchoDespues });
+    expect(r2.descartadas).toBe(1);
+    expect((await db.select().from(ordenesExternasPendientes)).map((q) => q.externalOrderId)).toEqual(["3"]);
+  });
+
+  it("una orden que otro proceso está procesando no se toca", async () => {
+    await conectarYVincular();
+    await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "9" });
+    const ahora = new Date();
+    await db.update(ordenesExternasPendientes).set({ procesandoHasta: new Date(ahora.getTime() + 60_000) });
+    const leerOrden = vi.fn(async () => abierta);
+    expect(await procesarOrdenesPendientes(db, { storeId: store, provider: "tiendanube", leerOrden, ahora }))
+      .toEqual({ procesadas: 0, fallidas: 0, descartadas: 0 });
+    expect(leerOrden).not.toHaveBeenCalled();
+    // Si el proceso que la tenía se cayó, la marca vence y se procesa.
+    const tarde = new Date(ahora.getTime() + 5 * 60_000);
+    expect((await procesarOrdenesPendientes(db, { storeId: store, provider: "tiendanube", leerOrden, ahora: tarde })).procesadas).toBe(1);
+    expect(await stockDe()).toBe(8);
   });
 
   it("un aviso que llega mientras se procesa la orden no se pierde", async () => {
@@ -416,16 +487,52 @@ describe("órdenes", () => {
       storeId: store, provider: "tiendanube",
       leerOrden: async () => {
         const leida = estado;
-        // La cancelan justo después de que la leímos.
-        await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "9" });
-        estado = cancelada;
+        // La cancelan justo después de la primera lectura, y llega el aviso.
+        if (estado === abierta) {
+          await anotarOrdenExterna(db, { provider: "tiendanube", externalStoreId: "777", externalOrderId: "9" });
+          estado = cancelada;
+        }
         return leida;
       },
     });
-    expect(await stockDe()).toBe(8);
-    expect(await db.select().from(ordenesExternasPendientes)).toHaveLength(1);
-    await procesarOrdenesPendientes(db, { storeId: store, provider: "tiendanube", leerOrden: async () => estado });
+    // Se releyó en la misma pasada: la cancelación ya devolvió el stock y no
+    // queda nada pendiente.
     expect(await stockDe()).toBe(10);
+    expect(await db.select().from(ordenesExternasPendientes)).toHaveLength(0);
+  });
+
+  it("una orden ya descontada que editaron allá se corrige a la diferencia", async () => {
+    await conectarYVincular();
+    const r = { storeId: store, provider: "tiendanube" as const, externalOrderId: "60" };
+    const linea = (cantidad: number) => [{ externalProductId: "P1", externalVariantId: "V1", cantidad }];
+    await reconciliarOrdenExterna(db, { ...r, orden: { cancelada: false, lineas: linea(3) } });
+    expect(await stockDe()).toBe(7);
+    await reconciliarOrdenExterna(db, { ...r, orden: { cancelada: false, lineas: linea(1) } });
+    expect(await stockDe()).toBe(9);
+    await reconciliarOrdenExterna(db, { ...r, orden: { cancelada: false, lineas: linea(2) } });
+    expect(await stockDe()).toBe(8);
+    // Sacaron la línea entera.
+    await reconciliarOrdenExterna(db, { ...r, orden: { cancelada: false, lineas: [] } });
+    expect(await stockDe()).toBe(10);
+    // Y cancelar después no devuelve de más.
+    await reconciliarOrdenExterna(db, { ...r, orden: { cancelada: true, lineas: [] } });
+    expect(await stockDe()).toBe(10);
+  });
+
+  it("una línea que no se descontó la primera vez no se descuenta al editar (ya se avisó para ajustar a mano)", async () => {
+    await conectarYVincular();
+    const [p] = await db.insert(products).values({ storeId: store, name: "Dado", basePrice: 10 }).returning();
+    const [dado] = await db.insert(productVariants).values({ storeId: store, productId: p.id, name: "", stock: 5 }).returning();
+    const r = { storeId: store, provider: "tiendanube" as const, externalOrderId: "61" };
+    const lineas = [
+      { externalProductId: "P1", externalVariantId: "V1", cantidad: 1 },
+      { externalProductId: "P9", externalVariantId: "V9", cantidad: 2 },
+    ];
+    await reconciliarOrdenExterna(db, { ...r, orden: { cancelada: false, lineas } });
+    await confirmarVinculos(db, { storeId: store, provider: "tiendanube", vinculos: [{ variantId: dado.id, externalProductId: "P9", externalVariantId: "V9" }] });
+    await reconciliarOrdenExterna(db, { ...r, orden: { cancelada: false, lineas } });
+    expect(await stockDe()).toBe(9);
+    expect(await stockDe(dado.id)).toBe(5);
   });
 
   it("propiedad: tras cualquier secuencia de estados, el stock refleja el último estado de cada orden", async () => {
@@ -494,5 +601,50 @@ describe("sincronizar una tienda de punta a punta", () => {
     const r = await sincronizarPlataforma(db, store, "tiendanube", { cfg: { tiendanube: CFG }, fetch: tn.fetch });
     expect(r?.ordenes).toEqual({ procesadas: 1, fallidas: 0, descartadas: 1 });
     expect(await stockDe()).toBe(8);
+  });
+});
+
+describe("pasada diaria", () => {
+  it("vuelve a suscribir los avisos de órdenes que falten, en la URL pública", async () => {
+    await conectarYVincular();
+    const tn = tiendaNubeFalsa({ webhooks: [{ id: 1, event: "order/created", url: "https://tienda.example/api/integraciones/tiendanube/webhook" }] });
+    await sincronizarTodas(db, { cfg: { tiendanube: CFG, mercadolibre: null }, fetch: tn.fetch, urlBase: "https://tienda.example" });
+    expect(tn.webhooks).toHaveLength(5);
+    expect(tn.webhooks.every((w) => w.url === "https://tienda.example/api/integraciones/tiendanube/webhook")).toBe(true);
+  });
+
+  it("recupera una venta cuyo aviso nunca llegó", async () => {
+    await conectarYVincular();
+    const tn = tiendaNubeFalsa({ recientes: ["80"], ordenes: { "80": orden("open") } });
+    await sincronizarTodas(db, { cfg: { tiendanube: CFG, mercadolibre: null }, fetch: tn.fetch, urlBase: null });
+    expect(await stockDe()).toBe(8);
+    // Al día siguiente vuelve a aparecer en el barrido y no se descuenta de nuevo.
+    await sincronizarTodas(db, { cfg: { tiendanube: CFG, mercadolibre: null }, fetch: tn.fetch, urlBase: null });
+    expect(await stockDe()).toBe(8);
+  });
+
+  it("si Tienda Nube rechaza la suscripción de avisos, igual se procesan órdenes y stock", async () => {
+    await conectarYVincular();
+    const tn = tiendaNubeFalsa({ webhooksCaidos: true, recientes: ["81"], ordenes: { "81": orden("open") } });
+    const r = await sincronizarTodas(db, { cfg: { tiendanube: CFG, mercadolibre: null }, fetch: tn.fetch, urlBase: "https://tienda.example" });
+    expect(r.fallidas).toBe(1);
+    expect(await stockDe()).toBe(8);
+    expect(tn.stock.get("P1/V1")).toBe(8);
+    const i = (await integracionDe(db, store, "tiendanube"))!;
+    expect(i.ultimoError).toContain("suscribir avisos");
+  });
+
+  it("sin URL pública no suscribe nada (local, previews)", async () => {
+    await conectarYVincular();
+    const tn = tiendaNubeFalsa();
+    await sincronizarTodas(db, { cfg: { tiendanube: CFG, mercadolibre: null }, fetch: tn.fetch, urlBase: null });
+    expect(tn.webhooks).toHaveLength(0);
+  });
+
+  it("la URL pública sale de BETTER_AUTH_URL, solo si es https y no local", () => {
+    expect(urlPublica({ BETTER_AUTH_URL: "https://stock-tienda.vercel.app/" } as unknown as NodeJS.ProcessEnv)).toBe("https://stock-tienda.vercel.app");
+    expect(urlPublica({ BETTER_AUTH_URL: "http://localhost:3000" } as unknown as NodeJS.ProcessEnv)).toBeNull();
+    expect(urlPublica({ BETTER_AUTH_URL: "https://localhost:3000" } as unknown as NodeJS.ProcessEnv)).toBeNull();
+    expect(urlPublica({} as unknown as NodeJS.ProcessEnv)).toBeNull();
   });
 });
