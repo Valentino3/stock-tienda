@@ -49,7 +49,11 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
     console.error("[mercadolibre] conexión:", msg);
-    return volver(msg === "CUENTA_DE_OTRA_TIENDA" ? "error=otra_tienda" : "error=conexion");
+    return volver(
+      msg === "CUENTA_DE_OTRA_TIENDA" ? "error=otra_tienda"
+        : msg === "MASTER_KEY_FALTANTE" ? "error=clave"
+        : "error=conexion",
+    );
   }
   sincronizarDespues(storeId);
   return volver("conectada=1");

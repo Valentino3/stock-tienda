@@ -6,6 +6,7 @@ import { estadoIntegracion } from "@/domain/integraciones";
 import type { Proveedor } from "@/domain/sync-stock";
 import { configTiendaNube } from "@/lib/tiendanube/api";
 import { configMercadoLibre } from "@/lib/mercadolibre/api";
+import { masterKeyStatus } from "@/lib/crypto/secret-box";
 import { diaHora } from "@/lib/format";
 import { Notice } from "@/components/ui/notice";
 import { Panel } from "@/components/ui/panel";
@@ -14,7 +15,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { StatTile } from "@/components/ui/stat-tile";
 import { Button } from "@/components/ui/button";
 import { PlataformaPanel } from "./plataforma-panel";
-import { ComoFunciona, PasosConfiguracion } from "./ayuda";
+import { ComoFunciona, NotaClave, PasosConfiguracion } from "./ayuda";
 
 /**
  * Stock compartido con Tienda Nube y MercadoLibre.
@@ -29,6 +30,7 @@ const NOMBRE: Record<Proveedor, string> = { tiendanube: "Tienda Nube", mercadoli
 
 const ERRORES: Record<string, string> = {
   config: "Falta configurar la app en el servidor.",
+  clave: "Falta la clave INTEGRACIONES_MASTER_KEY en el servidor: sin ella no se puede guardar la conexión.",
   estado: "La autorización venció o no salió de esta pantalla. Probá conectar de nuevo.",
   conexion: "La plataforma no aceptó la conexión. Probá de nuevo en un rato.",
   otra_tienda: "Esa cuenta ya está conectada a otro local.",
@@ -49,6 +51,9 @@ export default async function IntegracionesPage({
   const q = await searchParams;
   const h = await headers();
   const origen = `${h.get("x-forwarded-proto") ?? "https"}://${h.get("host")}`;
+  // Sin la clave de integraciones no se puede guardar el token: en vez de
+  // dejar apretar Conectar para que falle a la vuelta, se dice qué falta.
+  const hayClave = masterKeyStatus("integraciones").configured;
   const configuradas: Record<Proveedor, boolean> = {
     tiendanube: configTiendaNube() != null,
     mercadolibre: configMercadoLibre() != null,
@@ -86,16 +91,17 @@ export default async function IntegracionesPage({
 
       <ComoFunciona />
 
-      <Plataforma provider="tiendanube" estado={tn} configurada={configuradas.tiendanube} origen={origen} />
-      <Plataforma provider="mercadolibre" estado={ml} configurada={configuradas.mercadolibre} origen={origen} />
+      <Plataforma provider="tiendanube" estado={tn} configurada={configuradas.tiendanube} hayClave={hayClave} origen={origen} />
+      <Plataforma provider="mercadolibre" estado={ml} configurada={configuradas.mercadolibre} hayClave={hayClave} origen={origen} />
     </div>
   );
 }
 
-function Plataforma({ provider, estado, configurada, origen }: {
+function Plataforma({ provider, estado, configurada, hayClave, origen }: {
   provider: Proveedor;
   estado: Awaited<ReturnType<typeof estadoIntegracion>>;
   configurada: boolean;
+  hayClave: boolean;
   origen: string;
 }) {
   const nombre = NOMBRE[provider];
@@ -110,6 +116,24 @@ function Plataforma({ provider, estado, configurada, origen }: {
             sus claves. Lo hace una sola vez quien administra el sistema, siguiendo estos pasos:
           </p>
           <PasosConfiguracion provider={provider} origen={origen} />
+          <NotaClave />
+        </Panel>
+      </Section>
+    );
+  }
+
+  // La app de la plataforma está, pero no la clave que cifra lo que se guarda
+  // al conectar. Nada de esto anda sin la clave (ni conectar ni sincronizar),
+  // así que se muestra el aviso en vez del panel.
+  if (!hayClave) {
+    return (
+      <Section label={nombre}>
+        <Panel className="space-y-3">
+          <Notice tone="warn">
+            Falta cargar <code>INTEGRACIONES_MASTER_KEY</code> en el servidor. Sin esa clave no se
+            puede guardar la conexión con {nombre}. Lo hace quien administra el sistema.
+          </Notice>
+          <NotaClave />
         </Panel>
       </Section>
     );

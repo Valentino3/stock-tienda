@@ -83,7 +83,8 @@ export function PasosConfiguracion({ provider, origen }: { provider: Proveedor; 
         <li>
           En Vercel → <em>Settings</em> → <em>Environment Variables</em>, entorno <em>Production</em>,
           cargá <Url>TIENDANUBE_APP_ID</Url>, <Url>TIENDANUBE_CLIENT_SECRET</Url> y{" "}
-          <Url>TIENDANUBE_CONTACTO</Url> (un mail de contacto). Después hacé <em>Redeploy</em>: las
+          <Url>TIENDANUBE_CONTACTO</Url> (un mail de contacto). Si todavía no está, también{" "}
+          <Url>INTEGRACIONES_MASTER_KEY</Url> (ver abajo). Después hacé <em>Redeploy</em>: las
           variables nuevas no se leen hasta el próximo deploy.
         </li>
         <li>Volvé a esta pantalla: va a aparecer el botón para conectar.</li>
@@ -110,10 +111,27 @@ export function PasosConfiguracion({ provider, origen }: { provider: Proveedor; 
       <li>
         En Vercel → <em>Settings</em> → <em>Environment Variables</em>, entorno <em>Production</em>,
         cargá <Url>MERCADOLIBRE_APP_ID</Url>, <Url>MERCADOLIBRE_CLIENT_SECRET</Url> y{" "}
-        <Url>MERCADOLIBRE_REDIRECT_URI</Url> (la misma URL del paso 2, letra por letra). Después hacé{" "}
+        <Url>MERCADOLIBRE_REDIRECT_URI</Url> (la misma URL del paso 2, letra por letra). Si todavía
+        no está, también <Url>INTEGRACIONES_MASTER_KEY</Url> (ver abajo). Después hacé{" "}
         <em>Redeploy</em>.
       </li>
       <li>Volvé a esta pantalla: va a aparecer el botón para conectar.</li>
     </ol>
+  );
+}
+
+/**
+ * La clave que cifra los tokens de las plataformas en la base. Una sola para
+ * Tienda Nube y MercadoLibre; no es la de ARCA.
+ */
+export function NotaClave() {
+  return (
+    <p className="text-sm text-muted-foreground">
+      <Url>INTEGRACIONES_MASTER_KEY</Url> cifra en la base los permisos que da cada plataforma al
+      conectar: con la base sola no sirven. Se genera una vez (32 bytes al azar en base64,{" "}
+      <code>openssl rand -base64 32</code>), se carga como variable sensible y{" "}
+      <strong>se guarda también en un gestor de contraseñas</strong>: si se pierde, hay que volver a
+      conectar las plataformas.
+    </p>
   );
 }

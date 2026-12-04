@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { requireStoreOwner } from "@/lib/session";
+import { masterKeyStatus } from "@/lib/crypto/secret-box";
 import { configMercadoLibre, nuevoPkce, urlAutorizacion } from "@/lib/mercadolibre/api";
 import { COOKIE_ESTADO_ML, RUTA_COOKIE_ML } from "../estado-oauth";
 
@@ -22,6 +23,11 @@ export async function GET(req: Request) {
   }
   const cfg = configMercadoLibre();
   if (!cfg) return NextResponse.redirect(new URL("/integraciones?plataforma=mercadolibre&error=config", req.url));
+  // Sin la clave no se puede guardar el token: mejor avisar ahora que
+  // después de hacerle autorizar en la plataforma.
+  if (!masterKeyStatus("integraciones").configured) {
+    return NextResponse.redirect(new URL("/integraciones?plataforma=mercadolibre&error=clave", req.url));
+  }
 
   const state = randomBytes(24).toString("base64url");
   const { verifier, challenge } = nuevoPkce();

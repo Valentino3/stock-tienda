@@ -1,8 +1,13 @@
 import { createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from "node:crypto";
 
 /**
- * Cifrado simétrico de secretos guardados en la DB (certificado y clave privada
- * de ARCA, y los tokens de WSAA).
+ * Cifrado simétrico de secretos guardados en la DB: el certificado y la clave
+ * privada de ARCA y los tokens de WSAA (llavero "arca"), y los tokens de Tienda
+ * Nube y MercadoLibre (llavero "integraciones").
+ *
+ * Cada llavero tiene su propia clave maestra en env. Así se puede configurar
+ * la sincronización de stock sin tocar nada de la facturación, y una clave
+ * filtrada o perdida afecta a una sola cosa.
  *
  * AES-256-GCM con clave maestra en env. La clave es CRUDA (32 bytes en base64),
  * sin KDF: scrypt/PBKDF2 cuestan 100+ ms y decenas de MB POR DESCIFRADO, y en
@@ -36,6 +41,17 @@ export class SecretBoxError extends Error {
 
 type MasterKey = { id: string; key: Buffer };
 
+/** Qué clave maestra usar. Ver la cabecera del archivo. */
+export type Llavero = "arca" | "integraciones";
+
+const LLAVEROS: Record<Llavero, { env: string; id: string; idAnterior: string }> = {
+  arca: { env: "ARCA_MASTER_KEY", id: "k1", idAnterior: "k0" },
+  integraciones: { env: "INTEGRACIONES_MASTER_KEY", id: "i1", idAnterior: "i0" },
+};
+
+/** El nombre de la variable de la clave maestra de un llavero, para los mensajes. */
+export const variableDeClave = (llavero: Llavero) => LLAVEROS[llavero].env;
+
 function parseKey(raw: string | undefined, envName: string): Buffer | null {
   if (!raw || !raw.trim()) return null;
   let buf: Buffer;
@@ -56,17 +72,19 @@ function parseKey(raw: string | undefined, envName: string): Buffer | null {
  * Se resuelve PEREZOSAMENTE, no al importar el módulo: validar en el import
  * rompería `next build` en cualquier entorno sin la env seteada.
  */
-function currentKey(): MasterKey {
-  const key = parseKey(process.env.ARCA_MASTER_KEY, "ARCA_MASTER_KEY");
+function currentKey(llavero: Llavero): MasterKey {
+  const { env, id } = LLAVEROS[llavero];
+  const key = parseKey(process.env[env], env);
   if (!key) throw new SecretBoxError("MASTER_KEY_FALTANTE");
-  return { id: process.env.ARCA_MASTER_KEY_ID?.trim() || "k1", key };
+  return { id: process.env[`${env}_ID`]?.trim() || id, key };
 }
 
 /** Clave anterior durante una rotación. Solo descifra, nunca cifra. */
-function previousKey(): MasterKey | null {
-  const key = parseKey(process.env.ARCA_MASTER_KEY_PREVIOUS, "ARCA_MASTER_KEY_PREVIOUS");
+function previousKey(llavero: Llavero): MasterKey | null {
+  const { env, idAnterior } = LLAVEROS[llavero];
+  const key = parseKey(process.env[`${env}_PREVIOUS`], `${env}_PREVIOUS`);
   if (!key) return null;
-  return { id: process.env.ARCA_MASTER_KEY_PREVIOUS_ID?.trim() || "k0", key };
+  return { id: process.env[`${env}_PREVIOUS_ID`]?.trim() || idAnterior, key };
 }
 
 const b64url = (b: Buffer) => b.toString("base64url");
@@ -80,8 +98,8 @@ const b64url = (b: Buffer) => b.toString("base64url");
  * de la tienda A y que descifre. Es gratis y convierte toda una clase de
  * ataques de confusión de tenant en un fallo de descifrado.
  */
-export function sealSecret(plain: string, aad: string): string {
-  const { id, key } = currentKey();
+export function sealSecret(plain: string, aad: string, llavero: Llavero = "arca"): string {
+  const { id, key } = currentKey(llavero);
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(Buffer.from(aad, "utf8"));
@@ -89,12 +107,12 @@ export function sealSecret(plain: string, aad: string): string {
   return [VERSION, id, b64url(iv), b64url(cipher.getAuthTag()), b64url(ct)].join(".");
 }
 
-export function openSecret(sealed: string, aad: string): string {
+export function openSecret(sealed: string, aad: string, llavero: Llavero = "arca"): string {
   const parts = sealed.split(".");
   if (parts.length !== 5 || parts[0] !== VERSION) throw new SecretBoxError("SECRET_DECRYPT_FAILED");
   const [, keyId, ivB64, tagB64, ctB64] = parts;
 
-  const candidates = [currentKey(), previousKey()].filter((k): k is MasterKey => k !== null);
+  const candidates = [currentKey(llavero), previousKey(llavero)].filter((k): k is MasterKey => k !== null);
   const match = candidates.find((k) => k.id === keyId);
   if (!match) throw new SecretBoxError("SECRET_DECRYPT_FAILED");
 
@@ -112,10 +130,10 @@ export function openSecret(sealed: string, aad: string): string {
 }
 
 /** Estado para la UI de config. Nunca devuelve la clave ni parte de ella. */
-export function masterKeyStatus(): { configured: boolean; keyId: string | null; hasPrevious: boolean } {
+export function masterKeyStatus(llavero: Llavero = "arca"): { configured: boolean; keyId: string | null; hasPrevious: boolean } {
   try {
-    const { id } = currentKey();
-    return { configured: true, keyId: id, hasPrevious: previousKey() !== null };
+    const { id } = currentKey(llavero);
+    return { configured: true, keyId: id, hasPrevious: previousKey(llavero) !== null };
   } catch {
     return { configured: false, keyId: null, hasPrevious: false };
   }

@@ -15,6 +15,13 @@ import { marcarParaSincronizar } from "@/domain/sync-pendiente";
  * `${storeId}:${provider}.token`: copiado a la fila de otra tienda no abre.
  */
 
+/**
+ * Los tokens de las plataformas se cifran con su propia clave maestra
+ * (`INTEGRACIONES_MASTER_KEY`), no con la de ARCA: conectar Tienda Nube no
+ * depende de que la facturación esté configurada, y al revés.
+ */
+const LLAVERO = "integraciones" as const;
+
 const aadToken = (storeId: number, provider: Proveedor) => `${storeId}:${provider}.token`;
 const aadRefresh = (storeId: number, provider: Proveedor) => `${storeId}:${provider}.refresh`;
 
@@ -29,7 +36,7 @@ export async function integracionDe(db: any, storeId: number, provider: Proveedo
 /** El token en claro, o null si la integración está desconectada. */
 export function tokenDe(integracion: Integracion): string | null {
   if (!integracion.activa || !integracion.accessTokenSealed) return null;
-  return openSecret(integracion.accessTokenSealed, aadToken(integracion.storeId, integracion.provider as Proveedor));
+  return openSecret(integracion.accessTokenSealed, aadToken(integracion.storeId, integracion.provider as Proveedor), LLAVERO);
 }
 
 /** Desde cuándo cuentan las órdenes de la plataforma: ver `conectadaEn`. */
@@ -77,11 +84,11 @@ export async function tokenVigente(
     if (vigente(fila)) return tokenDe(fila);
     if (!fila.refreshTokenSealed) throw new Error("TOKEN_VENCIDO");
 
-    const refresh = openSecret(fila.refreshTokenSealed, aadRefresh(storeId, provider));
+    const refresh = openSecret(fila.refreshTokenSealed, aadRefresh(storeId, provider), LLAVERO);
     const nuevos = await renovar(refresh);
     await tx.update(storeIntegrations).set({
-      accessTokenSealed: sealSecret(nuevos.accessToken, aadToken(storeId, provider)),
-      refreshTokenSealed: sealSecret(nuevos.refreshToken, aadRefresh(storeId, provider)),
+      accessTokenSealed: sealSecret(nuevos.accessToken, aadToken(storeId, provider), LLAVERO),
+      refreshTokenSealed: sealSecret(nuevos.refreshToken, aadRefresh(storeId, provider), LLAVERO),
       tokenExpiresAt: new Date(ahora().getTime() + nuevos.expiresIn * 1000),
     }).where(eq(storeIntegrations.id, fila.id));
     return nuevos.accessToken;
@@ -124,9 +131,9 @@ export async function conectarIntegracion(
 
     const valores = {
       externalStoreId,
-      accessTokenSealed: sealSecret(input.accessToken, aadToken(input.storeId, input.provider)),
+      accessTokenSealed: sealSecret(input.accessToken, aadToken(input.storeId, input.provider), LLAVERO),
       refreshTokenSealed: input.refreshToken
-        ? sealSecret(input.refreshToken, aadRefresh(input.storeId, input.provider))
+        ? sealSecret(input.refreshToken, aadRefresh(input.storeId, input.provider), LLAVERO)
         : null,
       tokenExpiresAt: input.tokenExpiresAt ?? null,
       activa: true,
