@@ -31,8 +31,9 @@ let store: number;
 let vId: number;
 
 beforeEach(async () => {
-  vi.stubEnv("ARCA_MASTER_KEY", Buffer.alloc(32, 5).toString("base64"));
-  vi.stubEnv("ARCA_MASTER_KEY_ID", "k1");
+  // Sin ARCA_MASTER_KEY a propósito: las integraciones usan su propia clave.
+  vi.stubEnv("ARCA_MASTER_KEY", "");
+  vi.stubEnv("INTEGRACIONES_MASTER_KEY", Buffer.alloc(32, 5).toString("base64"));
   db = await createTestDb();
   store = await seedTestStore(db);
   await seedTestUser(db, "u1", "owner", store);

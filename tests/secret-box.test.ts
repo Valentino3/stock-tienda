@@ -124,3 +124,37 @@ describe("secret-box", () => {
     expect(safeEquals("abc", "abcd")).toBe(false);
   });
 });
+
+describe("llaveros: integraciones usa su propia clave, no la de ARCA", () => {
+  beforeEach(() => {
+    vi.stubEnv("INTEGRACIONES_MASTER_KEY", KEY_B);
+    vi.stubEnv("INTEGRACIONES_MASTER_KEY_ID", "");
+    vi.stubEnv("INTEGRACIONES_MASTER_KEY_PREVIOUS", "");
+  });
+
+  it("cifra con INTEGRACIONES_MASTER_KEY y su id por defecto", () => {
+    const sealed = sealSecret("token-tn", "3:tiendanube.token", "integraciones");
+    expect(sealed.split(".")[1]).toBe("i1");
+    expect(openSecret(sealed, "3:tiendanube.token", "integraciones")).toBe("token-tn");
+  });
+
+  it("una clave no abre lo cifrado con la otra", () => {
+    const deIntegraciones = sealSecret("token-tn", "3:tiendanube.token", "integraciones");
+    expect(() => openSecret(deIntegraciones, "3:tiendanube.token")).toThrow(SecretBoxError);
+    const deArca = sealSecret(PEM, "7:arca.key");
+    expect(() => openSecret(deArca, "7:arca.key", "integraciones")).toThrow(SecretBoxError);
+  });
+
+  it("sin ARCA_MASTER_KEY las integraciones funcionan igual, y al revés", () => {
+    vi.stubEnv("ARCA_MASTER_KEY", "");
+    expect(masterKeyStatus().configured).toBe(false);
+    expect(masterKeyStatus("integraciones").configured).toBe(true);
+    expect(() => sealSecret("x", "a", "integraciones")).not.toThrow();
+
+    vi.stubEnv("ARCA_MASTER_KEY", KEY_A);
+    vi.stubEnv("INTEGRACIONES_MASTER_KEY", "");
+    expect(masterKeyStatus("integraciones").configured).toBe(false);
+    expect(() => sealSecret("x", "a", "integraciones")).toThrow("MASTER_KEY_FALTANTE");
+    expect(() => sealSecret("x", "a")).not.toThrow();
+  });
+});
